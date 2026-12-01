@@ -8,6 +8,7 @@ import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import '../models/article.dart';
 import '../utils/article_content_utils.dart';
 import '../utils/storage.dart';
+import 'account_session_guard.dart';
 import 'article_image_retry_scheduler.dart';
 import 'article_image_service.dart';
 import 'image_network_cache.dart';
@@ -42,7 +43,7 @@ abstract final class ArticleImageCacheService {
   static const int androidForegroundImageLimit = 2;
   static const int androidImagesPerArticle = 4;
   static const int androidBackgroundArticleLimit = 50;
-  static const Duration readCacheRetention = Duration(minutes: 5);
+  static const Duration readCacheRetention = ImageNetworkCache.readGrace;
 
   /// 失败图片自动重试次数上限。达到上限后停止自动重试，失败记录保留，
   /// 等待全局刷新时由 [retryFailedPrefetches] 重新排查，或用户手动点击重试。
@@ -66,7 +67,7 @@ abstract final class ArticleImageCacheService {
   static final Set<String> _runningKeys = {};
   static final Map<String, Set<String>> _registeredKeys = {};
   static final Map<String, DateTime> _cleanupDueAt = {};
-  static final Set<String> _activeArticleIds = {};
+  static Set<String> get _activeArticleIds => ImageNetworkCache.activeArticles;
 
   /// 失败图片登记：articleId → 失败的 imageUrl 集合（已规范化、含代理）。
   /// 落盘到 [GStorage.localCache]，进程重启后 [retryFailedPrefetches] 仍可重扫。
@@ -233,6 +234,10 @@ abstract final class ArticleImageCacheService {
   static void markArticleInactive(String articleId) {
     if (!_enabled || articleId.isEmpty) return;
     _activeArticleIds.remove(articleId);
+    if (!GStorage.articleDb.containsKey(articleId)) {
+      unawaited(releaseDeletedArticle(articleId));
+      return;
+    }
     final rawTimestamp = GStorage.readHistory.get(articleId);
     if (rawTimestamp is int) {
       final dueAt = DateTime.fromMillisecondsSinceEpoch(rawTimestamp)
@@ -325,6 +330,7 @@ abstract final class ArticleImageCacheService {
 
     final generation = ++_prefetchGeneration;
     _clearBackgroundQueue();
+    unawaited(ImageNetworkCache.maintainFiles());
     await _reconcileCleanupSchedule(articles);
 
     final candidates = articles
@@ -472,14 +478,15 @@ abstract final class ArticleImageCacheService {
   }
 
   static Future<void> _download(_ImageDownloadTask task, String key) async {
+    final account = AccountSessionGuard.revision;
     var failed = false;
     try {
       if (task.forceNetwork) {
-        await _cacheManager.removeFile(key);
-        await _cacheManager.getSingleFile(
+        // Direct revalidation preserves an existing cached file on HTTP 404.
+        await _cacheManager.downloadFile(
           task.imageUrl,
           key: key,
-          headers: ArticleImageService.httpHeaders,
+          authHeaders: ArticleImageService.httpHeaders,
         );
       } else {
         final cached = await _cacheManager.getFileFromCache(key);
@@ -491,14 +498,18 @@ abstract final class ArticleImageCacheService {
           );
         }
       }
-      if (task.generation != _prefetchGeneration) {
+      if (!AccountSessionGuard.isCurrent(account) ||
+          (!GStorage.articleDb.containsKey(task.articleId) &&
+              !_activeArticleIds.contains(task.articleId))) {
         await _cacheManager.removeFile(key);
         return;
       }
+      // A refresh invalidates the queue plan, not a completed download.
       recordSuccess(task.articleId, task.imageUrl);
     } catch (_) {
       failed = true;
-      if (task.generation == _prefetchGeneration) {
+      if (task.generation == _prefetchGeneration &&
+          GStorage.articleDb.containsKey(task.articleId)) {
         recordFailure(task.articleId, task.imageUrl);
       }
     } finally {
@@ -506,7 +517,9 @@ abstract final class ArticleImageCacheService {
       _runningDownloads--;
       // Only schedule after the running key is released. Scheduling inside the
       // catch block is rejected by the duplicate-work guard.
-      if (failed && task.generation == _prefetchGeneration) {
+      if (failed &&
+          task.generation == _prefetchGeneration &&
+          GStorage.articleDb.containsKey(task.articleId)) {
         _scheduleAutoRetry(task);
       }
       _publishRetryState(key);
@@ -693,6 +706,10 @@ abstract final class ArticleImageCacheService {
     };
 
     for (final articleId in articleIds) {
+      if (!GStorage.articleDb.containsKey(articleId)) {
+        await releaseDeletedArticle(articleId);
+        continue;
+      }
       final urls = _failedUrlsFor(articleId).toList(growable: false);
       for (final imageUrl in urls) {
         final key = cacheKey(articleId, imageUrl);
@@ -764,7 +781,10 @@ abstract final class ArticleImageCacheService {
         }
 
         final rawArticle = GStorage.articleDb.get(articleId);
-        final isStillRead = rawArticle is Map && rawArticle['isRead'] == true;
+        final isStillRead =
+            rawArticle is Map &&
+            (GStorage.readStatus.get(articleId) ?? rawArticle['isRead']) ==
+                true;
         final readTimestamp = GStorage.readHistory.get(articleId);
         if (!isStillRead || readTimestamp is! int) {
           _cleanupDueAt.remove(articleId);
@@ -785,8 +805,13 @@ abstract final class ArticleImageCacheService {
 
         final keys = _keysFor(articleId).toList(growable: false);
         for (final key in keys) {
+          if (ImageNetworkCache.retainsArticle(articleId)) break;
           await _cacheManager.removeFile(key);
           await Future<void>.delayed(Duration.zero);
+        }
+        if (ImageNetworkCache.retainsArticle(articleId)) {
+          _cleanupDueAt.remove(articleId);
+          continue;
         }
         _registeredKeys.remove(articleId);
         await GStorage.localCache.delete('$_registryPrefix$articleId');
@@ -798,6 +823,31 @@ abstract final class ArticleImageCacheService {
       _cleanupRunning = false;
       _scheduleNextCleanup();
     }
+  }
+
+  static Future<void> releaseDeletedArticle(String articleId) async {
+    if (!_enabled || GStorage.articleDb.containsKey(articleId)) return;
+    _removeQueuedTasksForArticle(articleId);
+    _cancelAutoRetryForArticle(articleId);
+    if (_activeArticleIds.contains(articleId)) return;
+    for (final key in _keysFor(articleId).toList()) {
+      if (GStorage.articleDb.containsKey(articleId) ||
+          _activeArticleIds.contains(articleId)) {
+        return;
+      }
+      await _cacheManager.removeFile(key);
+    }
+    if (GStorage.articleDb.containsKey(articleId) ||
+        _activeArticleIds.contains(articleId)) {
+      return;
+    }
+    _cleanupDueAt.remove(articleId);
+    _registeredKeys.remove(articleId);
+    _failedImageUrls.remove(articleId);
+    await GStorage.localCache.deleteAll([
+      '$_registryPrefix$articleId',
+      '$_failedRegistryPrefix$articleId',
+    ]);
   }
 
   static void _clearBackgroundQueue() {

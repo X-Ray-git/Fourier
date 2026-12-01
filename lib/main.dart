@@ -82,7 +82,6 @@ class SelectUnselectedArticleBoundaryAction
 void main() async {
   final binding = WidgetsFlutterBinding.ensureInitialized();
   await UiDiagnosticService.initialize();
-  ImageNetworkCache.initialize();
   AppLicenseService.register();
 
   // 扩大全局图片内存缓存池到 300MB，解决长列表大图滚动时由于频繁换入换出导致的解码掉帧问题
@@ -90,6 +89,8 @@ void main() async {
 
   // 初始化存储
   await GStorage.init();
+  ImageNetworkCache.initialize();
+  unawaited(ImageNetworkCache.maintainFiles());
   await LlmConfig.migrateLegacyModelAliases();
   await ArticleRelationWorker.initialize();
 

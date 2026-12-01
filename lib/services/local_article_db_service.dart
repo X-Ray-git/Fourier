@@ -114,6 +114,7 @@ abstract final class LocalArticleDbService {
   ) async {
     final keys = <String>[];
     for (final entryId in entryIds) {
+      await ArticleImageCacheService.releaseDeletedArticle(entryId);
       keys.addAll([
         StorageKeys.readabilityFetched(entryId),
         StorageKeys.readabilityFetchState(entryId),

@@ -14,6 +14,7 @@ import 'package:fourier/http/init.dart';
 import 'package:fourier/services/read_sync_service.dart';
 import 'package:fourier/services/folo_request_metadata.dart';
 
+import 'support/feedback_test_helper.dart';
 import 'support/hive_test_helper.dart';
 
 import 'package:fourier/http/feed_http.dart';
@@ -199,9 +200,8 @@ void main() {
         );
         expect(ReadSyncService.pendingReadItems, isEmpty);
         expect(adapter.paths.length, 1);
-
-        await SmartDialog.dismiss(status: SmartStatus.allToast);
       });
+      await dismissFeedback(tester);
       await tester.pump(const Duration(seconds: 3));
       await tester.pumpAndSettle();
     },

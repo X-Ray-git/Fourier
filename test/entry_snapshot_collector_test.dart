@@ -17,11 +17,13 @@ import 'package:fourier/services/feed_silent_settings_service.dart';
 import 'package:fourier/services/account_service.dart';
 import 'package:fourier/services/account_session_guard.dart';
 import 'package:fourier/services/article_image_cache_service.dart';
+import 'package:fourier/services/auto_readability_worker.dart';
 import 'package:fourier/services/entry_snapshot_collector.dart';
 import 'package:fourier/services/folo_request_metadata.dart';
 import 'package:fourier/services/local_article_db_service.dart';
 import 'package:fourier/utils/storage.dart';
 
+import 'support/feedback_test_helper.dart';
 import 'support/hive_test_helper.dart';
 
 class _CountSubscriptions extends SubscriptionsController {
@@ -85,6 +87,7 @@ void main() {
     Request.dio.httpClientAdapter = _Adapter((_) => _reply([], status: 503));
   });
   tearDown(() async {
+    AutoReadabilityWorker.cancelProcessing();
     await Get.delete<AccountService>(force: true);
     ArticleImageCacheService.setEnabledForTesting(null);
     await HiveTestHelper.tearDown();
@@ -244,9 +247,8 @@ void main() {
           ),
           isEmpty,
         );
-        await SmartDialog.dismiss(status: SmartStatus.allToast);
       });
-      await tester.pumpAndSettle();
+      await dismissFeedback(tester);
     },
   );
   test(
@@ -325,9 +327,9 @@ void main() {
         } finally {
           worker.dispose();
           await Get.delete<SubscriptionsController>(force: true);
-          await SmartDialog.dismiss(status: SmartStatus.allToast);
         }
       });
+      await dismissFeedback(tester);
       await tester.pump(const Duration(seconds: 3));
       await tester.pumpAndSettle();
     },

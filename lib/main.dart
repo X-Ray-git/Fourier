@@ -163,6 +163,14 @@ void main() async {
 class FourierApp extends StatelessWidget {
   const FourierApp({super.key});
 
+  static final TransitionBuilder dialogBuilder = FlutterSmartDialog.init(
+    // The reader and its overlays use the app's Flutter Material theme.
+    styleBuilder: (overlay) =>
+        Material(color: Colors.transparent, child: overlay),
+    toastBuilder: (msg) => _CustomToast(msg: msg),
+    loadingBuilder: (msg) => LoadingWidget(msg: msg),
+  );
+
   @override
   Widget build(BuildContext context) {
     return ValueListenableBuilder(
@@ -247,10 +255,6 @@ class FourierApp extends StatelessWidget {
           // SmartDialog 注入毛玻璃版全局基础 Toast
           builder: (context, child) {
             final brightness = Theme.of(context).brightness;
-            final smartDialogBuilder = FlutterSmartDialog.init(
-              toastBuilder: (String msg) => _CustomToast(msg: msg),
-              loadingBuilder: (msg) => LoadingWidget(msg: msg),
-            );
             final appChild = Shortcuts(
               shortcuts: <ShortcutActivator, Intent>{
                 SingleActivator(
@@ -373,7 +377,7 @@ class FourierApp extends StatelessWidget {
                   SelectUnselectedArticleBoundaryIntent:
                       SelectUnselectedArticleBoundaryAction(),
                 },
-                child: smartDialogBuilder(context, child),
+                child: dialogBuilder(context, child),
               ),
             );
             Widget result = ValueListenableBuilder(

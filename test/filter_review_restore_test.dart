@@ -26,6 +26,7 @@ import 'package:fourier/services/read_sync_service.dart';
 import 'package:fourier/services/undo_service.dart';
 import 'package:fourier/utils/storage.dart';
 
+import 'support/feedback_test_helper.dart';
 import 'support/hive_test_helper.dart';
 
 class _LocalSubscriptions extends SubscriptionsController {
@@ -105,9 +106,7 @@ Future<void> _pumpReview(WidgetTester tester) async {
 }
 
 Future<void> _drainFeedback(WidgetTester tester) async {
-  await tester.runAsync(
-    () => SmartDialog.dismiss(status: SmartStatus.allToast),
-  );
+  await dismissFeedback(tester);
   await tester.pump(const Duration(seconds: 3));
   await tester.pumpAndSettle();
 }
@@ -263,17 +262,27 @@ void main() {
           await tester.runAsync(() async {
             await UndoService.redoLastAction();
             await ReadSyncService.syncPendingReads();
+            if (action == 'N') {
+              // This real-time delay schedules the visual update at endOfFrame.
+              await Future<void>.delayed(
+                TimelineController.deferredCardExitDuration,
+              );
+            }
           });
           await _drainFeedback(tester);
-          // Redo defers the read notification until the exit transition, with
-          // a one-second fallback. Let that existing fan-out finish as well.
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 1100)),
-          );
+          final expectedUnread = action == 'K' ? 3 : 2;
+          await tester.runAsync(() async {
+            if (subs.unreadForSilentGroup(group.id) == expectedUnread) return;
+            await ArticleStateNotifier.version.stream
+                .firstWhere(
+                  (_) => subs.unreadForSilentGroup(group.id) == expectedUnread,
+                )
+                .timeout(const Duration(seconds: 5));
+          });
           await tester.pumpAndSettle();
           expect(_order(tester), ['a', 'c']);
           expect(timeline.filterCount.value, 2);
-          expect(subs.unreadForSilentGroup(group.id), action == 'K' ? 3 : 2);
+          expect(subs.unreadForSilentGroup(group.id), expectedUnread);
         }
       }
       await tester.pumpWidget(const SizedBox.shrink());

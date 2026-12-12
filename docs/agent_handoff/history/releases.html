@@ -402,6 +402,22 @@ Cloud release; candidate `15863bc9bc0b61c06218f5d44757312f2cc49ac2`, build `45`.
 - macOS 正文底部的网址预览条不会遮住下方链接或挡住触控板滚动。
 
 **完整变更**：[v2.5.3 → v2.5.4](https://github.com/X-Ray-git/Fourier/compare/v2.5.3...v2.5.4)
+
+## v2.5.5
+
+Cloud release; candidate `6a284027c57b0b05c2faf526a058de95de8c71c7`, build `46`.
+
+## 本版重点
+
+优先保留未读文章已下载的原图，减少图片下载中断后残留的文件，并修复连续操作时同一条提示重复显示的问题。
+
+## 修复与改进
+
+- 未读文章的原图可优先保留最多 512 MiB。切换页面、刷新列表或重启应用后，仍可读取保留的原图。撤销标为已读的操作后，图片也会恢复保护。
+- 图片下载中断时清理未完成的文件。应用还会定期核对缓存索引，清理超过七天且已无索引记录的图片文件。
+- 刷新、同步已读状态和撤销操作的提示会依次显示，避免上一条提示淡出时重复弹出下一条。
+
+**完整变更** [v2.5.4 → v2.5.5](https://github.com/X-Ray-git/Fourier/compare/v2.5.4...v2.5.5)
 </script>
 <script src="../assets/wiki-common.js"></script>
 <script src="../assets/vendor/markdown-it.min.js"></script>

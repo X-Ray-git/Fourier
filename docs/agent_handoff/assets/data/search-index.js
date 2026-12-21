@@ -1,5 +1,5 @@
 /* 由 scripts/docs-index.js 生成，随内容提交；阅读端零生成。 */
-window.WIKI_SEARCH_MANIFEST = "6245b8d08b12b9a9";
+window.WIKI_SEARCH_MANIFEST = "cf552c5047b8a649";
 window.WIKI_SEARCH_INDEX = [
  {
   "path": "architecture/networking.html",
@@ -4369,6 +4369,18 @@ window.WIKI_SEARCH_INDEX = [
    },
    {
     "id": "修复与改进-6",
+    "text": "修复与改进"
+   },
+   {
+    "id": "v256",
+    "text": "v2.5.6"
+   },
+   {
+    "id": "本版重点-7",
+    "text": "本版重点"
+   },
+   {
+    "id": "修复与改进-7",
     "text": "修复与改进"
    }
   ],

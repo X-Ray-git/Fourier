@@ -56,6 +56,7 @@ import 'article_navigation.dart';
 import 'article_detail_navigation.dart';
 import 'widgets/html_chunk_card.dart';
 import 'widgets/article_link_preview.dart';
+import 'widgets/mac_related_article_transition.dart';
 import 'widgets/settled_article_pager.dart';
 import 'widgets/article_info_card.dart';
 
@@ -900,10 +901,8 @@ class _MacArticleDetailStackState extends State<MacArticleDetailStack> {
     }
 
     late final PageRoute<void> route;
-    route = PageRouteBuilder<void>(
-      transitionDuration: const Duration(milliseconds: 160),
-      reverseTransitionDuration: const Duration(milliseconds: 140),
-      pageBuilder: (_, _, _) => ArticlePageView(
+    route = macRelatedArticleRoute(
+      builder: (_) => ArticlePageView(
         article: article,
         isSplitView: true,
         isActive: widget.isActive,
@@ -912,23 +911,6 @@ class _MacArticleDetailStackState extends State<MacArticleDetailStack> {
         onOpenSource: widget.onOpenSource,
         onOpenRelatedArticle: _openRelatedArticle,
       ),
-      transitionsBuilder: (_, animation, _, child) {
-        final curved = CurvedAnimation(
-          parent: animation,
-          curve: Curves.easeOutCubic,
-          reverseCurve: Curves.easeInCubic,
-        );
-        return FadeTransition(
-          opacity: curved,
-          child: SlideTransition(
-            position: Tween<Offset>(
-              begin: const Offset(0.025, 0),
-              end: Offset.zero,
-            ).animate(curved),
-            child: child,
-          ),
-        );
-      },
     );
     navigator.push<void>(route);
   }
@@ -2060,6 +2042,12 @@ class _ArticlePageViewState extends State<ArticlePageView> {
 
                       if (!_hasBuiltBody) {
                         _hasBuiltBody = true;
+                        if (Platform.isMacOS && widget.isSplitView) {
+                          UiDiagnosticService.action(
+                            UiDiagnosticAction.articleBodyReady,
+                          );
+                          MacRelatedArticleTransition.bodyReady(context);
+                        }
                         final timing = Stopwatch()..start();
                         WidgetsBinding.instance.addPostFrameCallback((_) {
                           UiDiagnosticService.recordReaderTiming(

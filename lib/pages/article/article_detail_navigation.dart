@@ -1,5 +1,7 @@
 import 'package:flutter/widgets.dart';
 
+import '../../services/ui_diagnostic_service.dart';
+
 /// Owns related-route state for one detail pane. Route callbacks cannot pop a
 /// different article or publish state after this pane has been replaced.
 class ArticleDetailNavigation extends NavigatorObserver {
@@ -22,12 +24,16 @@ class ArticleDetailNavigation extends NavigatorObserver {
 
   @override
   void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (previousRoute != null) {
+      UiDiagnosticService.action(UiDiagnosticAction.relatedPush);
+    }
     _routes.add(route);
     _publish();
   }
 
   @override
   void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    UiDiagnosticService.action(UiDiagnosticAction.relatedPop);
     _routes.remove(route);
     _scheduledPops.remove(route);
     _requestedPops.remove(route);

@@ -16,6 +16,9 @@ enum UiDiagnosticAction {
   sectionChanged,
   articleMounted,
   articleDisposed,
+  relatedPush,
+  articleBodyReady,
+  relatedPop,
 }
 
 /// Local, bounded diagnostics. Never records article text, URLs or exception

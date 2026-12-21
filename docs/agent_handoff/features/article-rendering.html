@@ -255,8 +255,9 @@ AppDelegate 的 getCursorDiagnostics 为只读查询，记录 `NSCursor.current`
 
 - macOS 相关文章不是替换外层选中文章，而是在右侧 `MacArticleDetailStack` 的嵌套 `Navigator` 中保留旧 `ArticlePageView` 并压入新的详情页。这样可以恢复上一层滚动、目录和显示状态，但新页的正文解析生命周期仍然独立。
 - 新详情页初始化后可能先显示 `ArticleController.isParsingContent` 对应的排版 loading，再在 `Isolate.run()` 完成规范化和 `HtmlChunkParser` 分块后显示正文。历史上曾把一次偶发反复闪烁归因于整页透明转场，并改用不透明前景表面；用户后来确认该表面的滑入观感明显不如功能最初版本，而且当时闪烁也可能来自未更新到最新本地代码的构建，旧结论并非带完整时序证据的最终根因。
-- 当前第一阶段恢复最初的 `160ms` push / `140ms` pop：完整新页使用 `easeOutCubic` / `easeInCubic` 的透明淡入淡出，并配合约 `2.5%` 水平滑动，不再以完全不透明 `ColoredBox(surface)` 从首帧遮住旧文章。该方案保留原始动画语言，需分别在冷启动、长时间运行和本地/Actions Release 中观察。
-- `M` 在相关文章中仍会先同步本地已读状态，再按 `ArticleNavigationPolicy` 返回上一层。返回回调继续通过 post-frame 调度，避免读状态通知、列表/角标刷新和 `Navigator.pop` 在同一帧竞争；异步 controller 代次隔离、嵌套 Navigator 和关系组弹窗串行关闭均不回退。若反复闪烁再次出现，应先增加直接横条路径的路由/解析时序探针，再决定第二阶段修复，不得直接恢复不透明底板或同时改动多层状态。
+- 2026-12-21 复发时，实测进入关联页可出现旧帧回跳，连详情之外的文章列表也会短暂消失。改动集中在 `lib/pages/article/widgets/mac_related_article_transition.dart`。保持进入 160ms、返回 140ms、原曲线及 2.5% 水平滑动，保留上一层可见，避免在包含背景滤镜和正文的整棵活动页面上反复施加组透明度。详见[复现和验证](../status/verification.html)。
+- 在动画进度介于 0 和 1 之间时，`SnapshotWidget` 只缓存前景详情的可见区域。`SnapshotPainter` 绘制图像时直接传入透明度。首批正文就绪时，`bodyReady` 在进入动画中使排版占位快照失效。尺寸改变时按新尺寸重新生成。两端释放图像，返回时重新取当前页的画面，保留用户滚动后的状态。快照只在内存中存在。遇到无法生成快照的原生视图时，`SnapshotMode.permissive` 保留实时绘制和位移，跳过整页淡化。
+- `M` 仍先同步本地已读状态，再于帧末弹出当前相关文章。返回按钮、Esc 及标为已读后返回共用此路由。UI 异常发生时，内存中的近期事件可包含 `relatedPush`、`articleBodyReady`、`relatedPop`，配合页面挂载和释放顺序检查。正常帧不会持续写盘。
 
 HTML 空段规范化：
 

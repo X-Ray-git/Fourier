@@ -49,6 +49,22 @@
 </div>
 <script type="text/markdown" id="wiki-content">
 
+## 2026-12-21 关联文章转场在跨屏后闪烁
+
+### 为什么改变窗口大小能恢复
+
+进入或返回关联文章时，详情可能在新旧页之间快速来回跳，有时连文章列表也短暂透明。真实窗口维持原尺寸时可连续复现，调整大小后恢复。在使用真实阅读组件和合成文章的独立 Release 程序里，窗口在相同缩放比例、不同色域能力的显示器之间移动即可触发。两种移动方向都有对应的像素格式错误。[验证记录](../status/verification.html)列出了每轮结果。正式版现场缺少 Metal 的原始错误和此前完整的屏幕变化记录，无法确定当时具体是哪一次显示配置变化触发。
+
+工程与 CI 使用 Flutter 3.47.0。排查时对照了本机 SDK 的以下路径，链接固定到对应源码版本。
+
+1. macOS [FlutterViewController](https://github.com/flutter/flutter/blob/4cf24164269a5ebf0c16a028a00727d0e77bbb05/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterViewController.mm#L819) 随窗口所在屏幕检查 P3 能力。[FlutterSurfaceManager](https://github.com/flutter/flutter/blob/4cf24164269a5ebf0c16a028a00727d0e77bbb05/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterSurfaceManager.mm#L123) 清理原生前后缓冲，窗口表面可在 BGRA8 和 BGRA10 XR 之间切换。
+2. Impeller 另有一套离屏纹理缓存。[RenderTargetConfig](https://github.com/flutter/flutter/blob/4cf24164269a5ebf0c16a028a00727d0e77bbb05/engine/src/flutter/impeller/renderer/render_target.h#L21) 比较尺寸、mip 层数、多重采样与深度模板，未比较像素格式。[CreateOffscreenMSAA](https://github.com/flutter/flutter/blob/4cf24164269a5ebf0c16a028a00727d0e77bbb05/engine/src/flutter/impeller/entity/render_target_cache.cc#L112) 命中时续期并复用已有纹理。窗口像素尺寸不变时，旧格式可以一直被复用。调整大小后，新的尺寸不再命中原来的纹理。
+3. 旧转场对含玻璃背景滤镜的整页做组透明度动画。最后一个背景滤镜处在嵌套绘制层时，无法满足 [Canvas 切回屏幕表面](https://github.com/flutter/flutter/blob/4cf24164269a5ebf0c16a028a00727d0e77bbb05/engine/src/flutter/impeller/display_list/canvas.cc#L1824) 的条件。帧末需要把整窗离屏结果复制到窗口。[BlitPass](https://github.com/flutter/flutter/blob/4cf24164269a5ebf0c16a028a00727d0e77bbb05/engine/src/flutter/impeller/renderer/blit_pass.cc#L50) 拒绝源与目标像素格式不同的复制，[调用处](https://github.com/flutter/flutter/blob/4cf24164269a5ebf0c16a028a00727d0e77bbb05/engine/src/flutter/impeller/display_list/canvas.cc#L2548) 未检查这次 AddCopy 的返回值。实测此时可能显示旧帧或透明内容，原生侧栏背景仍在。
+
+### 修复范围
+
+[分栏阅读转场](../features/article-rendering.html)改为只在动画期间取前景详情图像，用图像透明度保留原有淡化。保留全局 Impeller、宽色域、玻璃效果和窗口尺寸。后续升级 Flutter 时要先在同尺寸跨屏环境复测旧转场，确认缓存按像素格式隔离或主动失效，再评估是否简化实现。此次结论限于关联文章转场，历史上持续不消失的白屏和提示队列异常仍按各自线索跟踪。
+
 ## 2026-12-01 白屏复查与全局提示队列修复
 
 本机正式版 2.5.4+45 仍运行在 macOS 27.0.1。11 月 8 日至 12 月 1 日，四个进程在 18 个日期有 UI 记录，覆盖 25 次“已刷新”、29 次“已同步已读”和 27 次成功撤销提示。此期间常规日志中的 10 条异常都来自图片请求，未再记录组件树错误或 ErrorWidget。最近一段能耗日志包含 163 次拦截中心在前台且窗口可见的采样。窗口状态和帧数无法还原屏幕画面。

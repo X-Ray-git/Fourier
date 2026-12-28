@@ -30,6 +30,7 @@ import 'services/folo_request_metadata.dart';
 import 'services/article_relation_worker.dart';
 import 'services/llm_config.dart';
 import 'services/mac_article_shortcut_service.dart';
+import 'services/macos_display_gamut_guard.dart';
 import 'services/macos_energy_diagnostic_service.dart';
 import 'services/macos_window_activity_service.dart';
 import 'utils/storage.dart';
@@ -511,9 +512,12 @@ class _MacOSAppearanceSync extends StatefulWidget {
 }
 
 class _MacOSAppearanceSyncState extends State<_MacOSAppearanceSync> {
+  late final MacosDisplayGamutGuard _gamutGuard;
+
   @override
   void initState() {
     super.initState();
+    _gamutGuard = MacosDisplayGamutGuard();
     _syncAppearance();
     unawaited(
       MacOSWindowControls.setSidebarGlassGeometry(
@@ -522,6 +526,12 @@ class _MacOSAppearanceSyncState extends State<_MacOSAppearanceSync> {
         radius: MacOSLayoutMetrics.sidebarPanelRadius,
       ),
     );
+  }
+
+  @override
+  void dispose() {
+    _gamutGuard.dispose();
+    super.dispose();
   }
 
   @override

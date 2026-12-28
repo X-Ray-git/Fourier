@@ -52,6 +52,11 @@ class MainFlutterWindow: NSWindow {
     }
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+    let gamutChannel = FlutterEventChannel(
+      name: "io.github.xraygit.fourier/display_gamut",
+      binaryMessenger: flutterViewController.engine.binaryMessenger
+    )
+    gamutChannel.setStreamHandler(DisplayGamutStream(window: self))
 
     super.awakeFromNib()
     scheduleTrafficLightPositioning()

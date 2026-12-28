@@ -133,6 +133,22 @@
 - macOS 原生插件已迁移为纯 Swift Package Manager。仓库不再保留 `macos/Podfile`、`Podfile.lock` 或 Xcode Pods 引用；`screen_retriever` 至少保持 `0.2.2`，该版本修复了其 macOS SwiftPM manifest。若构建再次输出 `Running pod install`，应先排查是否误恢复 CocoaPods 集成。
 - 每次发布的候选 SHA、构建号和说明由云端 `scripts/prepare_release.py` 追加到 `docs/agent_handoff/history/releases.html`（内嵌 Markdown）；根 `AGENT_HANDOFF.md` 始终保持为短入口。
 
+<a id="flutter-sdk-upgrade"></a>
+## Flutter SDK 升级检查清单
+
+1. 记录候选稳定版的 `flutter --version --machine` 输出，核对 framework 和 engine 两个 revision。检查 `pubspec.yaml` 的 Flutter、Dart 约束和 `pubspec.lock` 差异，同步本机与 `.github/workflows/release-preflight.yml`、`.github/workflows/internal-release.yml` 中所有 Flutter 版本。
+2. 对照新 SDK 审计 `tool/flutter_patches/3.47.0-selection.patch`，迁移仍需保留的改动，更新 `scripts/apply_flutter_patches.sh` 校验的完整 framework revision 和补丁路径。用干净 SDK 验证选择高亮行高、行内代码和微博表情的真实文本复制。该 Dart 补丁无法修改预编译的 `FlutterMacOS.framework`。
+3. 执行下方 macOS 第二阶段核验。运行 `flutter analyze --no-fatal-infos lib test`、`flutter test --no-pub`、Android 冒烟构建及 macOS arm64 Release 构建，在[验证记录](../status/verification.html)中保留版本、实机结果和未完成项。
+
+### 第二阶段 · 核验 Impeller 修复并评估移除临时措施
+
+第一阶段保留全局色域变化处理、关联文章前景快照和正文实色选词菜单。第二阶段随稳定版 SDK 升级执行，无需为此切换到开发分支。背景与现场证据见[macOS 平台说明](../platforms/macos.html)和[文章渲染](../features/article-rendering.html)。
+
+1. **核对实际引擎。** 按候选 SDK 的 `bin/internal/engine.version` 和实际 engine revision 检查两项修复或等效实现。[Flutter #198806](https://github.com/flutter/flutter/pull/198806) 让普通和多重采样离屏纹理缓存都按有效像素格式匹配。[Flutter #198848](https://github.com/flutter/flutter/pull/198848) 让 Metal 离屏绘制使用当前目标的像素格式。仅凭上游合并日期或 SDK 版本号无法确认正式包是否包含修复。
+2. **复核临时方案。** Flutter 3.47.0 下连续五次 1 × 1 离屏绘制可以淘汰旧格式纹理，依赖[离屏绘制推进缓存帧计数](https://github.com/flutter/flutter/issues/194307)的实现细节。若候选引擎尚缺任一修复，先验证临时方案在该引擎上仍有效。若已失效且仍可复现，保留已验证的 SDK 并记录原因。
+3. **排除局部修复遮掩。** 在独立测试构建中关闭全局处理，分别恢复原先的整页淡入淡出和 Flutter 默认 macOS 选词菜单。用相同场景确认旧引擎能触发错误，再测试候选引擎。保持窗口像素尺寸不变，在相同缩放比例、不同 P3 能力的屏幕间双向移动。反复测试切屏后立即右键、进入及返回关联文章、工具提示、输入框、开源许可和后台任务弹窗，同时覆盖外接屏热插拔与睡眠唤醒。
+4. **分步移除。** 两项引擎修复齐备且关闭全局处理的实机对照无像素格式复制错误、空帧或旧帧回跳后，再撤下临时监听和离屏绘制。单独评估 `MacRelatedArticleTransition` 和 `buildArticleSelectionMenu`，逐项验证动画、滚动位置、复制和全选，并同步更新回归测试。只撤下已通过对应验证的措施，未验证项继续保留。
+
 ## 依赖维护（2026-09-25）
 
 `pub get` 的 available / newer versions incompatible with dependency constraints 列表是版本提醒，不能等同于解析失败；必须看是否 Got dependencies，以及实际 error。用户原粘贴日志真正阻断运行的是 Xcode 许可未接受，已另行解决。锁文件用于固定可复现依赖，不为了清除提示一键升级所有包。

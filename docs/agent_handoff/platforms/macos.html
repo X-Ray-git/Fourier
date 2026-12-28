@@ -49,6 +49,22 @@
 </div>
 <script type="text/markdown" id="wiki-content">
 
+## 2026-12-28 跨屏闪烁第一阶段
+
+正文右键、工具提示、输入框和部分弹窗都能在同一条件下引出下文的 Impeller 复制错误。逐个替换玻璃组件会改变这些页面的外观，后续新入口仍然可能踩到同一个问题。第一阶段在 macOS 主窗口切换显示格式时处理一次旧纹理，保留宽色域和现有窗口尺寸。关联文章前景快照与正文实色选词菜单继续保留，覆盖切换瞬间及未收到有效通知的情况。历史上持续不消失的白屏仍另行跟踪。
+
+### 从主窗口到 Flutter
+
+- `MainFlutterWindow.awakeFromNib` 注册 `io.github.xraygit.fourier/display_gamut` 事件通道。`DisplayGamutStream` 使用通知，不接管窗口代理。Flutter 收到任意窗口的切屏通知时都会复查视图，因此即使输入法等辅助窗口触发通知，我们也只读取 Fourier 主窗口的 `screen.canRepresent(.p3)`。热插拔期间屏幕为空时跳过，不推断为窄色域。
+- 先订阅再发初始值。启动、显示器参数变化、系统唤醒、窗口重新获得焦点或取消最小化时读到的值可能早于引擎的表面更新。若这样的读数首次出现或色域改变，先处理一次，并允许后续 `NSWindow.didChangeScreenNotification` 对同一色域再确认一次。其他重复读数忽略。常规聚焦、滚动、打开菜单和切换文章不会持续触发绘制。
+- `lib/main.dart` 在 macOS 根组件 `_MacOSAppearanceSync` 的生命周期内只创建一个 `MacosDisplayGamutGuard`。退出时取消订阅并移除两处原生通知中心的监听。Android 没有这条订阅。
+
+### 为什么是五次离屏绘制
+
+Flutter 3.47.0 的 Impeller 默认保留未使用的离屏目标四帧。当前引擎的离屏绘制也会推进缓存帧计数。独立实验中四次后仍有错误，五次后旧格式纹理被淘汰，详见[对照结果](../status/verification.html)。`evictStaleTargets` 用同一张纯色 `Picture` 异步提交五次 `toImage(1, 1)`，逐张释放结果，最后释放 `Picture`。不截取用户窗口，不读回文章内容，不改写引擎属性，也不依赖定时器或持续刷新。
+
+同一时间只处理一批。若隐藏窗口时 GPU 暂停，期间发生多次格式切换，包括 A → B → A，也只追加一批。最后一批完成后请求一帧。失败时允许下一次有效读数重试，组件销毁后放弃待办和重绘。该方法依赖当前引擎实现，无法保证切换到处理完成之间每一帧都正常。第二阶段随 [Flutter SDK 升级检查清单](../operations/release-build.html#flutter-sdk-upgrade)核验上游修复，再分别决定是否移除三处临时措施。
+
 ## 2026-12-21 关联文章转场在跨屏后闪烁
 
 ### 为什么改变窗口大小能恢复

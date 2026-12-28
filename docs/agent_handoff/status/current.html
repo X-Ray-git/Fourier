@@ -49,7 +49,15 @@
 </div>
 <script type="text/markdown" id="wiki-content">
 
-## 2026-12-21 macOS 关联文章转场修复（v2.5.6 发布候选）
+## 2026-12-28 macOS 跨屏闪烁第一阶段（v2.5.7 发布候选）
+
+主窗口首次获得有效色域及在不同 P3 能力的屏幕之间切换时，统一淘汰可能复用的旧格式离屏纹理。保留关联文章转场和正文右键的局部修复。独立 Release 程序的双向模拟未再记录格式复制错误，真实热插拔、唤醒与跨屏仍待复核。见[实现原理](../platforms/macos.html)、[验证记录](verification.html)和[待验证场景](pending.html)。第二阶段已列入 [Flutter SDK 升级检查清单](../operations/release-build.html#flutter-sdk-upgrade)，当前继续使用 Flutter 3.47.0。
+
+## 2026-12-28 macOS 文章文字右键闪烁（v2.5.7 发布候选）
+
+在已安装的 v2.5.6 上复现正文选词菜单淡入时的整窗闪烁。该菜单与关联文章转场是两个独立入口，在显示格式变化后都可能触发相同的 Impeller 纹理复制错误。修复只替换 macOS 阅读区选词菜单的背景容器。见[文章渲染](../features/article-rendering.html)和[实机对照](verification.html)。
+
+## 2026-12-21 macOS 关联文章转场修复（已随 v2.5.6 发布）
 
 保持窗口尺寸从内置屏移到外接屏或反向移动后，旧版关联文章的进入和返回可连续闪烁。独立 Release 实验捕获到 Impeller 复制不同像素格式纹理的错误。工程已将淡化限制在前景详情图像，保留原有位移、时长、嵌套导航和已读策略。见[平台分析](../platforms/macos.html)、[转场实现](../features/article-rendering.html)和[对照实验](verification.html)。
 

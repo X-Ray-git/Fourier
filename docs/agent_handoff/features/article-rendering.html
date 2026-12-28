@@ -284,6 +284,14 @@ HTML 空段规范化：
 - 回归测试必须断言选区中包含真实单词，不能只断言 `SelectedContent` 非空，否则 Android 的 U+FFFC 会造成假通过。列表样本必须使用常见的 `<li><p>…</p></li>`，不能只覆盖简化的 `<li>…</li>`；当前覆盖 macOS 段落、标题、引用、包含链接和已有 `<br><br>` 的 blockquote 换行、列表鼠标拖选，以及 Android 段落、序号列表长按选择、列表续行悬挂缩进和嵌套 marker。
 
 
+## 2026-12-28 macOS 正文选词菜单
+
+`ArticlePageView` 的 `SelectionArea` 统一使用 `buildArticleSelectionMenu`。在 macOS 上由 `DesktopTextSelectionToolbar` 提供实色背景及避边布局，按钮仍取自 `AdaptiveTextSelectionToolbar.getAdaptiveButtons`，保留平台文案、悬停、复制和全选回调以及 6 点内边距。只读一次 `region.contextMenuAnchors.primaryAnchor`，Flutter 读取该属性时会消费最近的右键坐标。空操作列表不显示菜单。其他平台继续走 `AdaptiveTextSelectionToolbar.selectableRegion`。
+
+Flutter 3.47.0 会在菜单外层自动添加淡入，默认的 macOS 菜单在里面加入背景滤镜。切换显示格式后，这个组合会触发与关联文章相同的整窗纹理复制失败。选词菜单挂在 Overlay 上，关联文章过渡时的局部快照无法覆盖它。若调整菜单样式，应保留同一选区和按钮逻辑，避免在该淡入层内重新引入背景滤镜。正文图片和列表卡片右键仍使用独立的 `AppContextMenu`。详见[实机与独立对照](../status/verification.html)。
+
+同日增加了 [macOS 全局色域处理](../platforms/macos.html)，覆盖共用工具提示、输入框和弹窗等其他入口。第一阶段保留这里的实色菜单及关联文章前景快照。两者能否分别撤下，按 [Flutter SDK 升级检查清单](../operations/release-build.html#flutter-sdk-upgrade)执行对照验证。
+
 <a id="article-selection-stability"></a>
 ## 选择结果跨异步刷新保持稳定
 

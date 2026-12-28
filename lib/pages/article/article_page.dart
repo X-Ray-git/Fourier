@@ -56,6 +56,7 @@ import 'article_navigation.dart';
 import 'article_detail_navigation.dart';
 import 'widgets/html_chunk_card.dart';
 import 'widgets/article_link_preview.dart';
+import 'widgets/article_selection_menu.dart';
 import 'widgets/mac_related_article_transition.dart';
 import 'widgets/settled_article_pager.dart';
 import 'widgets/article_info_card.dart';
@@ -1809,6 +1810,7 @@ class _ArticlePageViewState extends State<ArticlePageView> {
     final maxWidth = _articleContentMaxWidth(screenWidth - 22);
 
     Widget articleBody = SelectionArea(
+      contextMenuBuilder: buildArticleSelectionMenu,
       child: Padding(
         padding: Platform.isMacOS
             ? const EdgeInsets.only(bottom: 8)

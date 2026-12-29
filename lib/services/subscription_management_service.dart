@@ -1,6 +1,7 @@
 import '../http/feed_http.dart';
 import '../http/init.dart';
 import '../models/feed.dart';
+import 'account_session_guard.dart';
 import 'subscription_catalog_service.dart';
 import 'undo_service.dart';
 
@@ -50,12 +51,16 @@ abstract final class SubscriptionManagementService {
     final existing = findByUrl(url);
     if (existing != null) return Success(existing);
 
+    final revision = AccountSessionGuard.revision;
     final result = await FeedHttp.createSubscription(
       url: url,
       view: draft.view,
       title: draft.normalizedTitle,
       category: draft.normalizedCategory,
     );
+    if (!AccountSessionGuard.isCurrent(revision)) {
+      return const LoadError('账号已变化');
+    }
     if (result is LoadError<FeedModel?>) {
       return LoadError(result.errMsg ?? '添加订阅失败');
     }
@@ -69,6 +74,9 @@ abstract final class SubscriptionManagementService {
     }
 
     await SubscriptionCatalogService.sync();
+    if (!AccountSessionGuard.isCurrent(revision)) {
+      return const LoadError('账号已变化');
+    }
     final feed =
         findByUrl(url) ??
         (returnedFeed?.feedId.isNotEmpty == true ? returnedFeed : null);
@@ -80,16 +88,19 @@ abstract final class SubscriptionManagementService {
 
   static Future<LoadingState<FeedModel>> update(
     FeedModel feed,
-    SubscriptionDraft draft, {
-    bool refreshCatalog = true,
-  }) async {
+    SubscriptionDraft draft,
+  ) async {
     if (feed.feedId.isEmpty) return const LoadError('订阅源标识为空');
+    final revision = AccountSessionGuard.revision;
     final result = await FeedHttp.updateSubscription(
       feedId: feed.feedId,
       view: draft.view,
       title: draft.normalizedTitle,
       category: draft.normalizedCategory,
     );
+    if (!AccountSessionGuard.isCurrent(revision)) {
+      return const LoadError('账号已变化');
+    }
     if (result is LoadError<void>) {
       return LoadError(result.errMsg ?? '更新订阅失败');
     }
@@ -103,7 +114,10 @@ abstract final class SubscriptionManagementService {
       clearCategory: draft.normalizedCategory == null,
     );
     SubscriptionCatalogService.upsertLocal(updated);
-    if (refreshCatalog) await SubscriptionCatalogService.sync();
+    await SubscriptionCatalogService.sync();
+    if (!AccountSessionGuard.isCurrent(revision)) {
+      return const LoadError('账号已变化');
+    }
     FeedModel? catalogFeed;
     for (final item in SubscriptionCatalogService.feeds) {
       if (item.feedId == feed.feedId) {
@@ -119,7 +133,11 @@ abstract final class SubscriptionManagementService {
     bool recordUndo = true,
   }) async {
     if (feed.feedId.isEmpty) return const LoadError('订阅源标识为空');
+    final revision = AccountSessionGuard.revision;
     final result = await FeedHttp.deleteSubscription(feedId: feed.feedId);
+    if (!AccountSessionGuard.isCurrent(revision)) {
+      return const LoadError('账号已变化');
+    }
     if (result is LoadError<void>) {
       return LoadError(result.errMsg ?? '取消订阅失败');
     }
@@ -127,6 +145,9 @@ abstract final class SubscriptionManagementService {
 
     SubscriptionCatalogService.removeLocal(feed.feedId);
     await SubscriptionCatalogService.sync();
+    if (!AccountSessionGuard.isCurrent(revision)) {
+      return const LoadError('账号已变化');
+    }
 
     if (recordUndo) {
       var currentFeed = feed;
@@ -163,10 +184,14 @@ abstract final class SubscriptionManagementService {
         .toList(growable: false);
     if (feedIds.isEmpty) return const Success(0);
 
+    final revision = AccountSessionGuard.revision;
     final result = await FeedHttp.updateCategory(
       feedIds: feedIds,
       category: normalizedCategory,
     );
+    if (!AccountSessionGuard.isCurrent(revision)) {
+      return const LoadError('账号已变化');
+    }
     if (result is LoadError<void>) {
       return LoadError(result.errMsg ?? '更新分类失败');
     }
@@ -178,6 +203,9 @@ abstract final class SubscriptionManagementService {
       );
     }
     await SubscriptionCatalogService.sync();
+    if (!AccountSessionGuard.isCurrent(revision)) {
+      return const LoadError('账号已变化');
+    }
     return Success(feedIds.length);
   }
 

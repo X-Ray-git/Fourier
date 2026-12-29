@@ -170,8 +170,11 @@ jobs:
           ditto --arch arm64 \
             "build/macos/Build/Products/Release/Fourier.app" \
             "dist/Fourier.app"
-          file "dist/Fourier.app/Contents/MacOS/Fourier" | grep arm64
-          ! file "dist/Fourier.app/Contents/MacOS/Fourier" | grep x86_64
+          architectures="$(lipo -archs "dist/Fourier.app/Contents/MacOS/Fourier")"
+          if [[ "$architectures" != "arm64" ]]; then
+            echo "Expected arm64, got $architectures" >&2
+            exit 1
+          fi
           ditto -c -k --sequesterRsrc --keepParent \
             "dist/Fourier.app" \
             "dist/Fourier-macOS-arm64-${ARTIFACT_LABEL}.zip"

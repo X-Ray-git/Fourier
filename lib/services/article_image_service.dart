@@ -5,14 +5,14 @@ abstract final class ArticleImageService {
 
   /// Folo 图片代理域名规则（参考 Folo img-proxy 逻辑）
   /// 仅对需要特定 Referer 才能访问的 CDN 走代理
-  static final List<_ProxyRule> _proxyRules = [
-    _ProxyRule(domainPattern: RegExp(r'^https://\w+\.sinaimg\.cn')),
-    _ProxyRule(domainPattern: RegExp(r'^https://i\.pximg\.net')),
-    _ProxyRule(domainPattern: RegExp(r'^https://cdnfile\.sspai\.com')),
-    _ProxyRule(domainPattern: RegExp(r'^https://(?:\w|-)+\.cdninstagram\.com')),
-    _ProxyRule(domainPattern: RegExp(r'^https://[\w-]+\.xhscdn\.com')),
-    _ProxyRule(domainPattern: RegExp(r'^https://sp1\.piokok\.com')),
-    _ProxyRule(domainPattern: RegExp(r'^https://[\w-]+\.qbitai\.com')),
+  static final List<RegExp> _proxyRules = [
+    RegExp(r'^https://\w+\.sinaimg\.cn'),
+    RegExp(r'^https://i\.pximg\.net'),
+    RegExp(r'^https://cdnfile\.sspai\.com'),
+    RegExp(r'^https://(?:\w|-)+\.cdninstagram\.com'),
+    RegExp(r'^https://[\w-]+\.xhscdn\.com'),
+    RegExp(r'^https://sp1\.piokok\.com'),
+    RegExp(r'^https://[\w-]+\.qbitai\.com'),
   ];
 
   /// 默认请求头（不含 Referer，图片代理会按域名补正确的 Referer）
@@ -81,7 +81,7 @@ abstract final class ArticleImageService {
     if (normalized == null) return null;
 
     for (final rule in _proxyRules) {
-      if (rule.domainPattern.hasMatch(normalized)) {
+      if (rule.hasMatch(normalized)) {
         final encoded = Uri.encodeComponent(normalized);
         return '$_proxyBase?url=$encoded&width=&height=';
       }
@@ -135,10 +135,4 @@ abstract final class ArticleImageService {
     final path = uri.path.toLowerCase();
     return path.endsWith('.svg');
   }
-}
-
-class _ProxyRule {
-  final RegExp domainPattern;
-
-  const _ProxyRule({required this.domainPattern});
 }

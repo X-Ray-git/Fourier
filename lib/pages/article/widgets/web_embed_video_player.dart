@@ -1,16 +1,15 @@
 import 'dart:async';
+import 'dart:io';
 
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
-import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'package:webview_flutter_wkwebview/webview_flutter_wkwebview.dart';
 
-import '../../../services/article_image_service.dart';
 import '../../../services/animation_activity_monitor.dart';
 import '../../../services/external_link_service.dart';
 import '../../../common/widgets/diagnostic_activity_marker.dart';
 import '../../../utils/macos_webview_controls.dart';
+import 'embed_video_support.dart';
 import 'media_play_button.dart';
 
 typedef EmbedNavigationPredicate = bool Function(Uri uri);
@@ -46,6 +45,7 @@ class _WebEmbedVideoPlayerState extends State<WebEmbedVideoPlayer> {
   bool _isLoading = false;
   bool _hasError = false;
   bool _tickerEnabled = true;
+  int _generation = 0;
 
   @override
   void initState() {
@@ -59,56 +59,62 @@ class _WebEmbedVideoPlayerState extends State<WebEmbedVideoPlayer> {
 
   @override
   void dispose() {
-    unawaited(_pauseWebViewPlayback());
+    _stopPlayback();
     super.dispose();
   }
 
-  Future<void> _pauseWebViewPlayback() async {
+  // 官方播放器在跨域 iframe 中。WebKit 能直接暂停所有帧，其他平台
+  // 或加载中的文档必须退出当前会话，回到封面后由用户手动重播。
+  void _stopPlayback({bool covered = false}) {
+    final controller = _controller;
+    final platform = controller?.platform;
+    if (covered &&
+        !_isLoading &&
+        Platform.isMacOS &&
+        platform is WebKitWebViewController) {
+      unawaited(_pauseWebKit(controller!, platform));
+      return;
+    }
+    _generation++;
+    _controller = null;
+    _isLoading = false;
+    if (controller != null) unawaited(unloadEmbedDocument(controller));
+  }
+
+  Future<void> _pauseWebKit(
+    WebViewController controller,
+    WebKitWebViewController platform,
+  ) async {
     try {
-      await _controller?.runJavaScript(
-        'document.querySelectorAll("video").forEach(function(v){v.pause();});',
+      await MacOSWebViewControls.pauseAllMediaPlayback(
+        platform.webViewIdentifier,
       );
     } catch (_) {
-      // WebView 可能已随页面一起销毁。
+      if (mounted && identical(_controller, controller)) {
+        setState(() => _stopPlayback());
+      }
     }
   }
 
   Future<void> _startPlayback() async {
-    if (_isLoading) return;
+    if (_isLoading || !_tickerEnabled) return;
+    final generation = ++_generation;
+    bool current() => mounted && generation == _generation;
     setState(() {
       _isLoading = true;
       _hasError = false;
     });
 
     try {
-      late final PlatformWebViewControllerCreationParams params;
-      if (WebViewPlatform.instance is WebKitWebViewPlatform) {
-        params = WebKitWebViewControllerCreationParams(
-          allowsInlineMediaPlayback: true,
-          mediaTypesRequiringUserAction: const <PlaybackMediaTypes>{},
-        );
-      } else {
-        params = const PlatformWebViewControllerCreationParams();
-      }
-
-      final controller = WebViewController.fromPlatformCreationParams(params);
-      if (controller.platform is AndroidWebViewController) {
-        await (controller.platform as AndroidWebViewController)
-            .setMediaPlaybackRequiresUserGesture(false);
-      } else if (controller.platform is WebKitWebViewController) {
-        await MacOSWebViewControls.enableElementFullscreen(
-          (controller.platform as WebKitWebViewController).webViewIdentifier,
-        );
-      }
-
-      await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
+      final controller = await createEmbedController();
+      if (!current()) return;
       await controller.setNavigationDelegate(
         NavigationDelegate(
           onPageFinished: (_) {
-            if (mounted) setState(() => _isLoading = false);
+            if (current()) setState(() => _isLoading = false);
           },
           onWebResourceError: (error) {
-            if (error.isForMainFrame == true && mounted) {
+            if (error.isForMainFrame == true && current()) {
               setState(() {
                 _isLoading = false;
                 _hasError = true;
@@ -116,6 +122,11 @@ class _WebEmbedVideoPlayerState extends State<WebEmbedVideoPlayer> {
             }
           },
           onNavigationRequest: (request) {
+            if (!current()) {
+              return request.url == 'about:blank'
+                  ? NavigationDecision.navigate
+                  : NavigationDecision.prevent;
+            }
             if (!request.isMainFrame) return NavigationDecision.navigate;
 
             final uri = Uri.tryParse(request.url);
@@ -133,14 +144,14 @@ class _WebEmbedVideoPlayerState extends State<WebEmbedVideoPlayer> {
           },
         ),
       );
+      if (!current()) return;
+      setState(() => _controller = controller);
       await controller.loadHtmlString(
         widget.embedDocument,
         baseUrl: widget.clientBaseUrl,
       );
-      if (!mounted) return;
-      setState(() => _controller = controller);
     } catch (_) {
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         _isLoading = false;
         _hasError = true;
@@ -164,7 +175,7 @@ class _WebEmbedVideoPlayerState extends State<WebEmbedVideoPlayer> {
     // 路由被覆盖时暂停 WebView 播放，避免声音从下层路由传出。
     final tickerEnabled = TickerMode.valuesOf(context).enabled;
     if (_tickerEnabled && !tickerEnabled) {
-      unawaited(_pauseWebViewPlayback());
+      _stopPlayback(covered: true);
     }
     _tickerEnabled = tickerEnabled;
 
@@ -186,7 +197,11 @@ class _WebEmbedVideoPlayerState extends State<WebEmbedVideoPlayer> {
               if (_controller != null)
                 WebViewWidget(controller: _controller!)
               else
-                _buildIdleBackground(colorScheme),
+                embedIdleBackground(
+                  colorScheme,
+                  widget.thumbnailUri,
+                  widget.idleBackground,
+                ),
               if (_controller == null)
                 ColoredBox(color: Colors.black.withValues(alpha: 0.2)),
               if (_controller == null && !_isLoading && !_hasError)
@@ -233,22 +248,5 @@ class _WebEmbedVideoPlayerState extends State<WebEmbedVideoPlayer> {
         ),
       ),
     );
-  }
-
-  Widget _buildIdleBackground(ColorScheme colorScheme) {
-    final thumbnailUri = widget.thumbnailUri;
-    if (thumbnailUri != null) {
-      return CachedNetworkImage(
-        imageUrl: thumbnailUri.toString(),
-        httpHeaders: ArticleImageService.httpHeaders,
-        fit: BoxFit.contain,
-        placeholder: (_, _) =>
-            ColoredBox(color: colorScheme.surfaceContainerHighest),
-        errorWidget: (_, _, _) =>
-            ColoredBox(color: colorScheme.surfaceContainerHighest),
-      );
-    }
-    return widget.idleBackground ??
-        ColoredBox(color: colorScheme.surfaceContainerHighest);
   }
 }

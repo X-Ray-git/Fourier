@@ -1,10 +1,7 @@
-import 'dart:io';
-
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
-import '../../common/widgets/app_glass.dart';
 import '../../common/widgets/pill_tag.dart';
 import '../../common/widgets/refresh_indicator.dart' as custom_refresh;
 import '../../common/widgets/refresh_aware_scroll_physics.dart';
@@ -97,16 +94,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                       ),
                       suffixIcon: controller.searchQuery.value.isEmpty
                           ? const SizedBox.shrink()
-                          : Platform.isMacOS
-                          ? AppGlassIconButton(
-                              icon: Icons.cancel,
-                              tooltip: '清空',
-                              useOwnLayer: false,
-                              onPressed: () {
-                                _searchController.clear();
-                                controller.updateSearchQuery('');
-                              },
-                            )
                           : IconButton(
                               tooltip: '清空',
                               onPressed: () {
@@ -135,6 +122,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   ),
                 ),
                 Success() => () {
+                  final query = controller.searchQuery.value;
                   final filtered = controller.sidebarNodes;
                   if (filtered.isEmpty) {
                     if (controller.searchQuery.value.isEmpty ||
@@ -158,11 +146,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                       itemCount: filtered.length,
                       itemBuilder: (context, index) {
                         return _ViewSection(
-                          key: ValueKey(filtered[index].name),
+                          // Temporary expansion belongs to this query only.
+                          key: ValueKey((filtered[index].view, query)),
                           controller: controller,
                           viewNode: filtered[index],
-                          defaultExpanded:
-                              controller.searchQuery.value.isNotEmpty,
+                          searching: query.isNotEmpty,
                         );
                       },
                     ),
@@ -641,18 +629,43 @@ class _EmptyView extends StatelessWidget {
   }
 }
 
+class _UnreadBadge extends StatelessWidget {
+  final int count;
+  const _UnreadBadge(this.count);
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: cs.primaryContainer,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Text(
+        '$count',
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.bold,
+          color: cs.onPrimaryContainer,
+        ),
+      ),
+    );
+  }
+}
+
 // ─── View 层级 ──────────────────────────────────
 
 class _ViewSection extends StatefulWidget {
   final SubscriptionsController controller;
   final SourceViewNode viewNode;
-  final bool defaultExpanded;
+  final bool searching;
 
   const _ViewSection({
     super.key,
     required this.controller,
     required this.viewNode,
-    this.defaultExpanded = false,
+    required this.searching,
   });
 
   @override
@@ -665,16 +678,20 @@ class _ViewSectionState extends State<_ViewSection> {
   @override
   void initState() {
     super.initState();
-    _expanded = widget.controller.isExpanded(
-      'view:${widget.viewNode.name}',
-      defaultExpanded: widget.defaultExpanded,
-    );
+    _expanded =
+        widget.searching ||
+        widget.controller.isExpanded('view:${widget.viewNode.name}');
   }
 
   void _toggle() {
     setState(() {
       _expanded = !_expanded;
-      widget.controller.setExpanded('view:${widget.viewNode.name}', _expanded);
+      if (!widget.searching) {
+        widget.controller.setExpanded(
+          'view:${widget.viewNode.name}',
+          _expanded,
+        );
+      }
     });
   }
 
@@ -726,24 +743,7 @@ class _ViewSectionState extends State<_ViewSection> {
                         ),
                         if (unread > 0) ...[
                           const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: cs.primaryContainer,
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Text(
-                              '$unread',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.bold,
-                                color: cs.onPrimaryContainer,
-                              ),
-                            ),
-                          ),
+                          _UnreadBadge(unread),
                         ],
                       ],
                     );
@@ -780,10 +780,11 @@ class _ViewSectionState extends State<_ViewSection> {
             children: [
               for (final cat in widget.viewNode.categories)
                 _CategorySection(
+                  key: ValueKey((widget.viewNode.view, cat.name)),
                   controller: widget.controller,
                   viewNode: widget.viewNode,
                   category: cat,
-                  defaultExpanded: widget.defaultExpanded,
+                  searching: widget.searching,
                 ),
               const SizedBox(height: 8),
             ],
@@ -805,13 +806,14 @@ class _CategorySection extends StatefulWidget {
   final SubscriptionsController controller;
   final SourceViewNode viewNode;
   final SourceCategoryNode category;
-  final bool defaultExpanded;
+  final bool searching;
 
   const _CategorySection({
+    super.key,
     required this.controller,
     required this.viewNode,
     required this.category,
-    this.defaultExpanded = false,
+    required this.searching,
   });
 
   @override
@@ -824,15 +826,17 @@ class _CategorySectionState extends State<_CategorySection> {
   @override
   void initState() {
     super.initState();
-    _expanded = widget.controller.isExpanded(
-      'cat:${widget.viewNode.name}:${widget.category.name}',
-      defaultExpanded: widget.defaultExpanded,
-    );
+    _expanded =
+        widget.searching ||
+        widget.controller.isExpanded(
+          'cat:${widget.viewNode.name}:${widget.category.name}',
+        );
   }
 
   void _toggle() {
     setState(() {
       _expanded = !_expanded;
+      if (widget.searching) return;
       widget.controller.setExpanded(
         'cat:${widget.viewNode.name}:${widget.category.name}',
         _expanded,
@@ -878,28 +882,10 @@ class _CategorySectionState extends State<_CategorySection> {
                 const SizedBox(width: 8),
                 Obx(() {
                   final unread = widget.controller.unreadForCategory(
-                    widget.category.name,
                     widget.category.feeds,
                   );
                   if (unread == 0) return const SizedBox.shrink();
-                  return Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: cs.primaryContainer,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      '$unread',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
-                        color: cs.onPrimaryContainer,
-                      ),
-                    ),
-                  );
+                  return _UnreadBadge(unread);
                 }),
                 GestureDetector(
                   onTap: _toggle,
@@ -997,7 +983,6 @@ class _FeedCard extends StatelessWidget {
                 'feedId': feed.feedId,
                 'feedTitle': feed.title,
                 'feedImage': feed.image,
-                'category': feed.category,
               },
             );
           },
@@ -1075,9 +1060,7 @@ class _FeedAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final imageUrl = feed.image != null
-        ? ArticleImageService.toProxiedUrl(feed.image)
-        : null;
+    final imageUrl = ArticleImageService.toProxiedUrl(feed.image);
 
     return Container(
       width: 36,

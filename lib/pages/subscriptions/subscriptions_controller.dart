@@ -30,8 +30,6 @@ class SourceViewNode {
     required this.categories,
   });
 
-  int get sourceCount =>
-      categories.fold(0, (sum, cat) => sum + cat.feeds.length);
   int get categoryCount => categories.length;
 }
 
@@ -53,6 +51,7 @@ class SubscriptionsController extends GetxController {
   final searchQuery = ''.obs;
   final viewNodes = <SourceViewNode>[].obs;
   final expandedState = <String, bool>{}.obs;
+  int? _appliedCatalogVersion;
   Worker? _catalogWorker;
   Worker? _accountWorker;
   Worker? _articleStateWorker;
@@ -61,15 +60,14 @@ class SubscriptionsController extends GetxController {
   @override
   void onInit() {
     super.onInit();
-    _catalogWorker = ever(
-      SubscriptionCatalogService.version,
-      (_) => _applyFeeds(SubscriptionCatalogService.feeds),
-    );
+    _catalogWorker = ever(SubscriptionCatalogService.version, (version) {
+      _appliedCatalogVersion = version;
+      _applyFeeds(SubscriptionCatalogService.feeds);
+    });
     _accountWorker = ever(
       AccountService.instance.accountRevision,
       (_) => loadData(),
     );
-    refreshUnreadCounts();
     loadData();
     _articleStateWorker = ever(
       ArticleStateNotifier.version,
@@ -109,9 +107,12 @@ class SubscriptionsController extends GetxController {
     }
 
     final result = await SubscriptionCatalogService.sync();
-    if (!AccountSessionGuard.isCurrent(accountRevision)) return;
+    if (isClosed || !AccountSessionGuard.isCurrent(accountRevision)) return;
     if (result.feeds.isNotEmpty || result.anySucceeded) {
-      _applyFeeds(result.feeds);
+      // Sync broadcasts the catalog before its Future completes.
+      if (_appliedCatalogVersion != SubscriptionCatalogService.version.value) {
+        _applyFeeds(result.feeds);
+      }
     } else if (cached.isEmpty) {
       loadingState.value = LoadError<List<SourceViewNode>>(
         result.subscriptionsError ?? result.inboxesError ?? '加载失败',
@@ -153,7 +154,6 @@ class SubscriptionsController extends GetxController {
             }
           }
           _unreadCounts[feedId] = count;
-          _unreadCounts.refresh();
         }
         return;
       }
@@ -197,7 +197,7 @@ class SubscriptionsController extends GetxController {
     return count;
   }
 
-  int unreadForCategory(String categoryName, List<FeedModel> feeds) {
+  int unreadForCategory(List<FeedModel> feeds) {
     int total = 0;
     for (final f in feeds) {
       total += unreadFor(f.feedId);
@@ -208,7 +208,7 @@ class SubscriptionsController extends GetxController {
   int unreadForView(List<SourceCategoryNode> categories) {
     int total = 0;
     for (final cat in categories) {
-      total += unreadForCategory(cat.name, cat.feeds);
+      total += unreadForCategory(cat.feeds);
     }
     return total;
   }
@@ -366,14 +366,10 @@ class SubscriptionsController extends GetxController {
   int _compareFeeds(FeedModel a, FeedModel b) {
     final viewCmp = a.viewOrder.compareTo(b.viewOrder);
     if (viewCmp != 0) return viewCmp;
-    final catCmp = a.displayCategory.compareTo(b.displayCategory);
-    if (catCmp != 0) return catCmp;
     return a.title.compareTo(b.title);
   }
 
-  bool isExpanded(String key, {bool defaultExpanded = false}) {
-    return expandedState[key] ?? defaultExpanded;
-  }
+  bool isExpanded(String key) => expandedState[key] ?? false;
 
   void setExpanded(String key, bool expanded) {
     expandedState[key] = expanded;

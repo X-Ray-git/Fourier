@@ -73,7 +73,7 @@ class _MacosManagedAnimatedImageState extends State<MacosManagedAnimatedImage> {
       onError: _handleImageError,
     );
     AnimatedImagePlaybackMonitor.register(_monitorToken);
-    MacosWindowActivityService.isActive.addListener(_handleWindowActivity);
+    MacosWindowActivityService.isActive.addListener(_updatePlayback);
     _scheduleVisibilityCheck();
   }
 
@@ -83,10 +83,10 @@ class _MacosManagedAnimatedImageState extends State<MacosManagedAnimatedImage> {
     final nextScrollable = Scrollable.maybeOf(context);
     final nextPosition = nextScrollable?.position;
     if (!identical(_scrollPosition, nextPosition)) {
-      _scrollPosition?.removeListener(_handleScroll);
+      _scrollPosition?.removeListener(_scheduleVisibilityCheck);
       _scrollable = nextScrollable;
       _scrollPosition = nextPosition;
-      _scrollPosition?.addListener(_handleScroll);
+      _scrollPosition?.addListener(_scheduleVisibilityCheck);
     }
     _scheduleVisibilityCheck();
   }
@@ -101,14 +101,6 @@ class _MacosManagedAnimatedImageState extends State<MacosManagedAnimatedImage> {
       _failed = false;
       _scheduleVisibilityCheck();
     }
-  }
-
-  void _handleScroll() {
-    _scheduleVisibilityCheck();
-  }
-
-  void _handleWindowActivity() {
-    _updatePlayback();
   }
 
   void _scheduleVisibilityCheck() {
@@ -136,9 +128,7 @@ class _MacosManagedAnimatedImageState extends State<MacosManagedAnimatedImage> {
           viewportRenderObject.size;
       nextNearViewport = isRectNearViewport(childRect, viewportRect);
     }
-    if (_nearViewport != nextNearViewport) {
-      _nearViewport = nextNearViewport;
-    }
+    _nearViewport = nextNearViewport;
     _updatePlayback();
   }
 
@@ -218,8 +208,8 @@ class _MacosManagedAnimatedImageState extends State<MacosManagedAnimatedImage> {
 
   @override
   void dispose() {
-    _scrollPosition?.removeListener(_handleScroll);
-    MacosWindowActivityService.isActive.removeListener(_handleWindowActivity);
+    _scrollPosition?.removeListener(_scheduleVisibilityCheck);
+    MacosWindowActivityService.isActive.removeListener(_updatePlayback);
     _detachImageStream();
     _imageInfo?.dispose();
     _imageInfo = null;

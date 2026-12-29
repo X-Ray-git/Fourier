@@ -19,30 +19,27 @@ class ScrollUtils {
 
       final position = scrollableState.position;
       final revealOffset = viewport.getOffsetToReveal(renderObject, 0.0);
-      
+
       final targetTop = revealOffset.offset;
       final targetBottom = targetTop + renderObject.paintBounds.height;
-      
+
       final viewTop = position.pixels;
       final viewBottom = position.pixels + position.viewportDimension;
 
+      final ScrollPositionAlignmentPolicy policy;
       if (targetTop < viewTop) {
-        // Item 跑到了可视区域上方 -> 向上滚动，使其对齐到顶部 (Start)
-        Scrollable.ensureVisible(
-          context,
-          duration: Duration(milliseconds: durationMs),
-          curve: Curves.easeOutCubic,
-          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
-        );
+        policy = ScrollPositionAlignmentPolicy.keepVisibleAtStart;
       } else if (targetBottom > viewBottom) {
-        // Item 跑到了可视区域下方 -> 向下滚动，使其对齐到底部 (End)
-        Scrollable.ensureVisible(
-          context,
-          duration: Duration(milliseconds: durationMs),
-          curve: Curves.easeOutCubic,
-          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
-        );
+        policy = ScrollPositionAlignmentPolicy.keepVisibleAtEnd;
+      } else {
+        return;
       }
+      Scrollable.ensureVisible(
+        context,
+        duration: Duration(milliseconds: durationMs),
+        curve: Curves.easeOutCubic,
+        alignmentPolicy: policy,
+      );
     });
   }
 }

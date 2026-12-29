@@ -19,91 +19,83 @@ void main() {
     addTearDown(mouse.removePointer);
   }
 
-  setUp(() async {
-    TestWidgetsFlutterBinding.ensureInitialized();
-  });
+  testWidgets('bottom tooltip stays inside the window near the right edge', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 180));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const targetKey = ValueKey('bottom-target');
 
-  testWidgets(
-    'bottom tooltip stays inside the window near the right edge',
-    (tester) async {
-      await tester.binding.setSurfaceSize(const Size(320, 180));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      const targetKey = ValueKey('bottom-target');
-
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: Scaffold(
-            body: Stack(
-              children: [
-                Positioned(
-                  top: 8,
-                  right: 4,
-                  child: AppGlassTooltip(
-                    message: '标为已读 (M) with a deliberately long label',
-                    waitDuration: Duration.zero,
-                    child: SizedBox(key: targetKey, width: 34, height: 34),
-                  ),
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: Stack(
+            children: [
+              Positioned(
+                top: 8,
+                right: 4,
+                child: AppGlassTooltip(
+                  message: '标为已读 (M) with a deliberately long label',
+                  waitDuration: Duration.zero,
+                  child: SizedBox(key: targetKey, width: 34, height: 34),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
-      );
+      ),
+    );
 
-      await showTooltip(tester, targetKey: targetKey);
+    await showTooltip(tester, targetKey: targetKey);
 
-      final bubble = tester.getRect(find.byType(AppGlassSurface));
-      expect(bubble.left, greaterThanOrEqualTo(8));
-      expect(bubble.right, lessThanOrEqualTo(312));
-    },
-    skip: !Platform.isMacOS,
-  );
+    final bubble = tester.getRect(find.byType(AppGlassSurface));
+    expect(bubble.left, greaterThanOrEqualTo(8));
+    expect(bubble.right, lessThanOrEqualTo(312));
+  }, skip: !Platform.isMacOS);
 
-  testWidgets(
-    'right tooltip flips and stays inside the bottom-right corner',
-    (tester) async {
-      await tester.binding.setSurfaceSize(const Size(320, 180));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      const targetKey = ValueKey('right-target');
+  testWidgets('right tooltip flips and stays inside the bottom-right corner', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 180));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const targetKey = ValueKey('right-target');
 
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: Scaffold(
-            body: Stack(
-              children: [
-                Positioned(
-                  right: 4,
-                  bottom: 4,
-                  child: AppGlassTooltip(
-                    message: '保留这篇文章',
-                    waitDuration: Duration.zero,
-                    placement: AppGlassTooltipPlacement.right,
-                    child: SizedBox(key: targetKey, width: 34, height: 34),
-                  ),
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: Stack(
+            children: [
+              Positioned(
+                right: 4,
+                bottom: 4,
+                child: AppGlassTooltip(
+                  message: '保留这篇文章',
+                  waitDuration: Duration.zero,
+                  placement: AppGlassTooltipPlacement.right,
+                  child: SizedBox(key: targetKey, width: 34, height: 34),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
-      );
+      ),
+    );
 
-      await showTooltip(tester, targetKey: targetKey);
+    await showTooltip(tester, targetKey: targetKey);
 
-      final bubble = tester.getRect(find.byType(AppGlassSurface));
-      expect(bubble.left, greaterThanOrEqualTo(8));
-      expect(bubble.right, lessThanOrEqualTo(312));
-      expect(bubble.top, greaterThanOrEqualTo(8));
-      expect(bubble.bottom, lessThanOrEqualTo(172));
-      expect(
-        find.byWidgetPredicate(
-          (widget) =>
-              widget is Transform && widget.alignment == Alignment.centerRight,
-        ),
-        findsOneWidget,
-      );
-    },
-    skip: !Platform.isMacOS,
-  );
+    final bubble = tester.getRect(find.byType(AppGlassSurface));
+    expect(bubble.left, greaterThanOrEqualTo(8));
+    expect(bubble.right, lessThanOrEqualTo(312));
+    expect(bubble.top, greaterThanOrEqualTo(8));
+    expect(bubble.bottom, lessThanOrEqualTo(172));
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is Transform && widget.alignment == Alignment.centerRight,
+      ),
+      findsOneWidget,
+    );
+  }, skip: !Platform.isMacOS);
 
   testWidgets(
     'bottom tooltip flips above with an animation origin near its target',

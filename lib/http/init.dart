@@ -10,14 +10,10 @@ import '../services/folo_request_metadata.dart';
 import '../utils/storage.dart';
 import 'folo_api_contract.dart';
 
-/// HTTP 请求单例
-class Request {
-  static final Request _instance = Request._internal();
-  static late final Dio dio;
+abstract final class Request {
+  static final Dio dio = _createClient();
 
-  factory Request() => _instance;
-
-  Request._internal() {
+  static Dio _createClient() {
     final options = BaseOptions(
       baseUrl: ApiConstants.baseUrl,
       connectTimeout: const Duration(milliseconds: AppConstants.defaultTimeout),
@@ -31,7 +27,7 @@ class Request {
       },
     );
 
-    dio = Dio(options);
+    final dio = Dio(options);
 
     if (!kIsWeb) {
       dio.httpClientAdapter = IOHttpClientAdapter(
@@ -55,66 +51,7 @@ class Request {
         ),
       );
     }
-  }
-
-  Future<Response> get(
-    String url, {
-    Map<String, dynamic>? queryParameters,
-    Options? options,
-    CancelToken? cancelToken,
-  }) async {
-    return dio.get(
-      url,
-      queryParameters: queryParameters,
-      options: options,
-      cancelToken: cancelToken,
-    );
-  }
-
-  Future<Response> post(
-    String url, {
-    dynamic data,
-    Map<String, dynamic>? queryParameters,
-    Options? options,
-    CancelToken? cancelToken,
-  }) async {
-    return dio.post(
-      url,
-      data: data,
-      queryParameters: queryParameters,
-      options: options,
-      cancelToken: cancelToken,
-    );
-  }
-
-  Future<Response> patch(
-    String url, {
-    dynamic data,
-    Map<String, dynamic>? queryParameters,
-    Options? options,
-    CancelToken? cancelToken,
-  }) async {
-    return dio.patch(
-      url,
-      data: data,
-      queryParameters: queryParameters,
-      options: options,
-      cancelToken: cancelToken,
-    );
-  }
-
-  Future<Response> delete(
-    String url, {
-    dynamic data,
-    Options? options,
-    CancelToken? cancelToken,
-  }) async {
-    return dio.delete(
-      url,
-      data: data,
-      options: options,
-      cancelToken: cancelToken,
-    );
+    return dio;
   }
 }
 
@@ -135,7 +72,7 @@ class _AuthInterceptor extends Interceptor {
       );
       return;
     }
-    if (AccountSessionGuard.isTransitioning) {
+    if (AccountSessionGuard.isTransitioning || GStorage.accountChange.pending) {
       handler.reject(
         DioException(
           requestOptions: options,
@@ -145,9 +82,10 @@ class _AuthInterceptor extends Interceptor {
       );
       return;
     }
-    final token =
-        GStorage.setting.get(StorageKeys.sessionToken, defaultValue: '')
-            as String;
+    final token = (GStorage.setting.get(
+      StorageKeys.sessionToken,
+      defaultValue: '',
+    ) as String).trim();
 
     if (token.isNotEmpty) {
       options.headers['Cookie'] = FoloApiContract.sessionCookie(token);
@@ -196,19 +134,6 @@ class _AuthInterceptor extends Interceptor {
 /// 加载状态密封类
 sealed class LoadingState<T> {
   const LoadingState();
-
-  bool get isSuccess => this is Success<T>;
-  bool get isLoading => this is Loading<T>;
-
-  T get data => switch (this) {
-    Success(:final response) => response,
-    _ => throw StateError('Not in success state'),
-  };
-
-  T? get dataOrNull => switch (this) {
-    Success(:final response) => response,
-    _ => null,
-  };
 }
 
 class Loading<T> extends LoadingState<T> {

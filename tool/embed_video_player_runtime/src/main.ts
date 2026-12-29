@@ -20,7 +20,6 @@ let videoElement: HTMLVideoElement;
 let videoContainer: HTMLDivElement;
 
 let player: shaka.Player;
-let sabrAdapter: SabrStreamingAdapter;
 let playerAdapter: ShakaPlayerAdapter;
 let innertube: Innertube;
 let playbackPlayerPoTokenContentBinding: string | undefined;
@@ -87,6 +86,7 @@ function activeVariantSummary() {
 }
 
 function playbackSnapshot(reason: string) {
+  if (!playbackDiagnosticsEnabled) return;
   const stats = player.getStats();
   const quality = videoElement.getVideoPlaybackQuality?.();
   playbackProbe('snapshot', {
@@ -507,22 +507,14 @@ async function main(provider: string) {
 
     const embedConfig = getEmbedConfig();
     if (embedConfig) {
-      await prepareYouTubeEmbedPage(embedConfig);
+      await prepareYouTubeEmbedPage(embedConfig.videoId);
     } else {
-      botguardService.configureChallengeLoader(async () => {
-        const response = await innertube.actions.execute('/att/get', {
-          engagementType: 'ENGAGEMENT_TYPE_UNBOUND'
-        });
-        const challenge = response.data.bgChallenge;
-        if (!challenge) throw new Error('Innertube attestation response has no BotGuard challenge.');
-        return challenge;
-      });
+      botguardService.configureChallengeLoader(requestBotguardChallenge);
     }
 
     console.log('[Main] Innertube initialized');
   }
 
-  // Now init the player.
   player = new shaka.Player();
   console.log('[Main]', 'Shaka Player instance created');
   player.configure({
@@ -626,12 +618,16 @@ async function loadBilibili(session: string) {
     throw new Error('Bilibili bootstrap has no DASH manifest.');
   }
   if (bootstrap.danmakuBaseUrl) {
-    bilibiliDanmaku?.dispose();
-    bilibiliDanmaku = new BilibiliDanmaku(
-      videoElement,
-      videoContainer,
-      bootstrap.danmakuBaseUrl
-    );
+    try {
+      bilibiliDanmaku?.dispose();
+      bilibiliDanmaku = new BilibiliDanmaku(
+        videoElement,
+        videoContainer,
+        bootstrap.danmakuBaseUrl
+      );
+    } catch (error) {
+      console.warn('[Bilibili]', 'Skipping danmaku:', describePlayerError(error));
+    }
   }
 
   console.log('[Bilibili]', 'Loading DASH manifest');
@@ -674,13 +670,6 @@ async function loadVideo(videoId: string) {
   playbackProbe('load_start', { videoId });
 
   try {
-    if (sabrAdapter) {
-      console.log('[Player]', 'Unloading previous content');
-      await player.unload();
-      console.log('[Player]', 'Previous content unloaded');
-      sabrAdapter.dispose();
-    }
-
     console.log('[Player]', 'Requesting video info');
     const videoInfo = await innertube.getInfo(videoId);
     console.log('[Player]', 'Video info received');
@@ -691,26 +680,27 @@ async function loadVideo(videoId: string) {
     }
     console.log('[Player]', 'Video is playable');
 
+    if (!videoInfo.streaming_data) {
+      throw new Error('Could not find a valid manifest URI.');
+    }
+    const { dash_manifest_url: dash, hls_manifest_url: hls } = videoInfo.streaming_data;
     const isLive = videoInfo.basic_info.is_live;
     const isPostLiveDVR = !!videoInfo.basic_info.is_post_live_dvr ||
-      (videoInfo.basic_info.is_live_content && !!(videoInfo.streaming_data?.dash_manifest_url || videoInfo.streaming_data?.hls_manifest_url));
+      (videoInfo.basic_info.is_live_content && !!(dash || hls));
 
     // 播放主路径：WEB_EMBEDDED 直连、SABR、MWEB 普通 DASH；
     // 直播 / PostLiveDVR 走官方 manifest 直连，不进入回退链。
     let playbackSource: string;
-    if (videoInfo.streaming_data && !isPostLiveDVR && !isLive) {
+    if (!isPostLiveDVR && !isLive) {
       playbackSource = await playVodWithSabrFallback(videoId, videoInfo, cpn);
-    } else if (videoInfo.streaming_data) {
-      const manifestUri = isLive
-        ? videoInfo.streaming_data.dash_manifest_url ? `${videoInfo.streaming_data.dash_manifest_url}/mpd_version/7` : videoInfo.streaming_data.hls_manifest_url
-        : videoInfo.streaming_data.hls_manifest_url || `${videoInfo.streaming_data.dash_manifest_url}/mpd_version/7`;
+    } else {
+      const dashUri = dash && `${dash}/mpd_version/7`;
+      const manifestUri = isLive ? dashUri || hls : hls || dashUri;
       if (!manifestUri)
         throw new Error('Could not find a valid manifest URI.');
       playbackSource = 'official-manifest';
       await player.load(manifestUri);
       notify('progress', 'manifest-official');
-    } else {
-      throw new Error('Could not find a valid manifest URI.');
     }
 
     await videoElement.play();
@@ -785,8 +775,7 @@ async function teardownSabrFlow() {
     // 拦截器可能尚未安装。
   }
   // Do not dispose the SABR adapter here. Its Shaka adapter owns the custom
-  // HTTP(S) scheme handler that the direct DASH fallback still needs. The
-  // adapter is disposed before a later video load, or with this WebView.
+  // HTTP(S) scheme handler that the direct DASH fallback still needs.
 }
 
 /**
@@ -845,17 +834,21 @@ async function buildDirectDashForClient(
   return `data:application/dash+xml;base64,${btoa(dash)}`;
 }
 
-async function getEmbeddedVideoInfo(videoId: string) {
+// Keep page takeover and WEB_EMBEDDED playback contexts independent.
+async function fetchEmbedPage(videoId: string) {
   const pageUrl = new URL(
     `/embed/${encodeURIComponent(videoId)}?html5=1&playsinline=1`,
     'https://www.youtube-nocookie.com'
   );
   const pageResponse = await fetchFunction(pageUrl);
   if (!pageResponse.ok) {
-    throw new Error(`YouTube embed config request failed with HTTP ${pageResponse.status}`);
+    throw new Error(`YouTube embed page request failed with HTTP ${pageResponse.status}`);
   }
+  return pageResponse.text();
+}
 
-  const config = parseYtcfg(await pageResponse.text());
+async function getEmbeddedVideoInfo(videoId: string) {
+  const config = parseYtcfg(await fetchEmbedPage(videoId));
   const rawContext = config.INNERTUBE_CONTEXT;
   if (!isRecord(rawContext) || !isRecord(rawContext.client)) {
     throw new Error('YouTube embed page has no Innertube context.');
@@ -961,18 +954,10 @@ function isRecord(value: unknown): value is Record<string, any> {
  * BotGuard 必须运行在真实 YouTube 页面环境里，GenerateIT 才会签发真正的
  * integrity token；本地 127.0.0.1 裸页只会拿到 websafe fallback token。
  */
-async function prepareYouTubeEmbedPage(config: { proxyBase: string; videoId: string }) {
+async function prepareYouTubeEmbedPage(videoId: string) {
   takeoverEmbedPageDom();
 
-  const pageUrl = new URL(
-    `/embed/${encodeURIComponent(config.videoId)}?html5=1&playsinline=1`,
-    'https://www.youtube-nocookie.com'
-  );
-  const pageResponse = await fetchFunction(pageUrl);
-  if (!pageResponse.ok) {
-    throw new Error(`YouTube embed page request failed with HTTP ${pageResponse.status}`);
-  }
-  const pageHtml = await pageResponse.text();
+  const pageHtml = await fetchEmbedPage(videoId);
   const pageConfig = parseYtcfg(pageHtml);
 
   let attestationData: { R?: Record<string, unknown>; T?: string } = {};
@@ -991,17 +976,20 @@ async function prepareYouTubeEmbedPage(config: { proxyBase: string; videoId: str
       console.info('[Player]', 'BotGuard challenge from embed page ytAtN');
       return attestationData.R.bgChallenge as BotguardChallenge;
     }
-    // FreeTube-style fallback: att/get with eacrToken.
-    const payload: Record<string, unknown> = {
-      engagementType: 'ENGAGEMENT_TYPE_UNBOUND',
-    };
-    if (attestationData.T) payload['eacrToken'] = attestationData.T;
-    const response = await innertube.actions.execute('/att/get', payload);
-    const challenge = response.data.bgChallenge;
-    if (!challenge) throw new Error('Innertube attestation response has no BotGuard challenge.');
-    console.info('[Player]', 'BotGuard challenge from att/get fallback');
-    return challenge;
+    return requestBotguardChallenge(attestationData.T);
   });
+}
+
+async function requestBotguardChallenge(eacrToken?: string): Promise<BotguardChallenge> {
+  const payload: Record<string, unknown> = {
+    engagementType: 'ENGAGEMENT_TYPE_UNBOUND',
+  };
+  if (eacrToken) payload['eacrToken'] = eacrToken;
+  const response = await innertube.actions.execute('/att/get', payload);
+  const challenge = response.data.bgChallenge;
+  if (!challenge) throw new Error('Innertube attestation response has no BotGuard challenge.');
+  console.info('[Player]', 'BotGuard challenge from att/get fallback');
+  return challenge;
 }
 
 // Port of bgutils-js v4 parseLooseJSON (MIT, see THIRD_PARTY_NOTICES.md).
@@ -1057,7 +1045,7 @@ function extractYtAtN(html: string): { R?: Record<string, unknown>; T?: string }
 async function setupSabrFlow(videoId: string, videoInfo: Awaited<ReturnType<typeof innertube.getInfo>>, cpn: string): Promise<string> {
   console.log('[SABR]', 'Creating adapter');
   playerAdapter = new ShakaPlayerAdapter();
-  sabrAdapter = new SabrStreamingAdapter({
+  const sabrAdapter = new SabrStreamingAdapter({
     playerAdapter,
     clientInfo: {
       osName: innertube.session.context.client.osName,

@@ -125,6 +125,7 @@ class UndoService {
   static int _actionSequence = 0;
   static int _restoreSequence = 0;
   static Future<void> _operationTail = Future<void>.value();
+  static int? _operationRevision;
   static bool _historyNotificationPending = false;
 
   static final preparingRestoreAction = Rxn<UndoRestoreEvent>();
@@ -135,11 +136,6 @@ class UndoService {
   static bool get canRedo => _history.canRedo;
   static UndoAction? get nextUndoAction => _history.nextUndo;
   static UndoAction? get nextRedoAction => _history.nextRedo;
-
-  static ArticleModel? get lastReadArticle {
-    final action = _history.nextUndo;
-    return action?.type == UndoActionType.read ? action?.article : null;
-  }
 
   static void registerRedoPreparation(
     Object owner, {
@@ -164,7 +160,7 @@ class UndoService {
   }
 
   static void recordBatchRead(List<ArticleModel> articles) {
-    if (articles.isEmpty) return;
+    if (AccountSessionGuard.isTransitioning || articles.isEmpty) return;
     _history.push(
       UndoAction.batchRead(sequence: ++_actionSequence, articles: articles),
     );
@@ -195,6 +191,7 @@ class UndoService {
     required UndoCommandCallback undo,
     required UndoCommandCallback redo,
   }) {
+    if (AccountSessionGuard.isTransitioning) return;
     _history.push(
       UndoAction.custom(
         sequence: ++_actionSequence,
@@ -213,6 +210,7 @@ class UndoService {
     ArticleModel article, {
     bool notify = true,
   }) {
+    if (AccountSessionGuard.isTransitioning) return;
     _history.push(
       UndoAction(sequence: ++_actionSequence, type: type, article: article),
     );
@@ -273,7 +271,9 @@ class UndoService {
     bool deferTimelineVisualUpdate = false,
     bool queueSync = true,
   }) {
-    if (article.entryId.trim().isEmpty) return;
+    if (AccountSessionGuard.isTransitioning || article.entryId.trim().isEmpty) {
+      return;
+    }
     if (recordHistory) {
       recordRead(article, deferNotification: deferTimelineVisualUpdate);
     }
@@ -304,9 +304,12 @@ class UndoService {
         isInbox: article.category == 'inbox',
       );
       if (deferTimelineVisualUpdate) {
+        final revision = AccountSessionGuard.revision;
         unawaited(
-          Future<void>.delayed(_visualTransitionSyncDelay).then((_) {
-            return ReadSyncService.syncPendingReads();
+          Future<void>.delayed(_visualTransitionSyncDelay, () {
+            if (AccountSessionGuard.isCurrent(revision)) {
+              return ReadSyncService.syncPendingReads();
+            }
           }),
         );
       } else {
@@ -319,6 +322,7 @@ class UndoService {
     ArticleModel article, {
     bool recordHistory = true,
   }) {
+    if (AccountSessionGuard.isTransitioning) return;
     if (recordHistory) {
       recordFilterAction(article, UndoActionType.filterKeep);
     }
@@ -345,12 +349,12 @@ class UndoService {
     ArticleModel article, {
     bool recordHistory = true,
   }) {
+    if (AccountSessionGuard.isTransitioning) return;
     if (recordHistory) {
       recordFilterAction(article, UndoActionType.filterReject);
     }
     LocalArticleDbService.upsertOne(
-      _copyArticle(
-        article,
+      article.copyWith(
         isRead: article.isRead,
         filterReviewed: true,
         userAction: ArticleModel.userActionReject,
@@ -378,6 +382,7 @@ class UndoService {
     bool recordHistory = true,
     bool deferTimelineVisualUpdate = false,
   }) {
+    if (AccountSessionGuard.isTransitioning) return;
     if (recordHistory) {
       recordMisclassifyAction(article, reject: reject);
     }
@@ -386,8 +391,7 @@ class UndoService {
         : ArticleModel.userActionMisclassifyKeep;
     if (reject) {
       LocalArticleDbService.upsertOne(
-        _copyArticle(
-          article,
+        article.copyWith(
           isRead: true,
           filterReviewed: true,
           isRejectedByAi: true,
@@ -426,6 +430,7 @@ class UndoService {
     bool deferTimelineVisualUpdate = false,
   }) async {
     final accountRevision = AccountSessionGuard.revision;
+    if (AccountSessionGuard.isTransitioning) return;
     if (article.isRead || article.entryId.trim().isEmpty) return;
     if (!deferTimelineVisualUpdate &&
         Get.isRegistered<ArticleController>(tag: article.entryId)) {
@@ -485,8 +490,7 @@ class UndoService {
   static Future<BatchReadSyncResult> markBatchAsRead(
     List<ArticleModel> source,
   ) {
-    final revision = AccountSessionGuard.revision;
-    return _enqueueOperation(() async {
+    return _enqueueOperation((revision) async {
       final articles = _uniqueUnreadArticles(source);
       if (!AccountSessionGuard.isCurrent(revision)) {
         return _cancelledBatch(articles);
@@ -506,7 +510,6 @@ class UndoService {
   static BatchReadSyncResult _cancelledBatch(List<ArticleModel> articles) =>
       BatchReadSyncResult(
         requestedArticles: articles,
-        targetIsRead: true,
         operationSucceededIds: const {},
         compensationSucceededIds: const {},
         compensationAttempted: false,
@@ -534,11 +537,7 @@ class UndoService {
       );
     } else {
       for (final article in articles) {
-        if (isRead) {
-          GStorage.readStatus.put(article.entryId, true);
-        } else {
-          GStorage.readStatus.put(article.entryId, false);
-        }
+        GStorage.readStatus.put(article.entryId, isRead);
         LocalArticleDbService.setReadState(
           article.entryId,
           isRead,
@@ -594,14 +593,15 @@ class UndoService {
     return _enqueueOperation(_undoLastAction);
   }
 
-  static Future<ArticleModel?> _undoLastAction() async {
-    final accountRevision = AccountSessionGuard.revision;
+  static Future<ArticleModel?> _undoLastAction(int accountRevision) async {
+    if (!AccountSessionGuard.isCurrent(accountRevision)) return null;
     final action = _history.takeUndo();
     if (action == null) return null;
     _notifyHistoryChanged();
 
     if (action.type == UndoActionType.custom) {
       final succeeded = await action.customUndo!();
+      if (!AccountSessionGuard.isCurrent(accountRevision)) return null;
       if (!succeeded) {
         _rollbackUndo(action);
         AppFeedback.error('撤销失败', action.description);
@@ -672,6 +672,7 @@ class UndoService {
     if (Get.isRegistered<ArticleController>(tag: article.entryId)) {
       final controller = Get.find<ArticleController>(tag: article.entryId);
       await controller.markAsUnread();
+      if (!AccountSessionGuard.isCurrent(accountRevision)) return null;
       if (!controller.isRead.value) {
         _notifyRestored(action);
         return article;
@@ -733,8 +734,8 @@ class UndoService {
     return _enqueueOperation(_redoLastAction);
   }
 
-  static Future<ArticleModel?> _redoLastAction() async {
-    final revision = AccountSessionGuard.revision;
+  static Future<ArticleModel?> _redoLastAction(int revision) async {
+    if (!AccountSessionGuard.isCurrent(revision)) return null;
     final action = _history.nextRedo;
     if (action == null) return null;
     if (!_prepareRedo(action)) return null;
@@ -773,6 +774,7 @@ class UndoService {
 
     if (action.type == UndoActionType.custom) {
       final succeeded = await action.customRedo!();
+      if (!AccountSessionGuard.isCurrent(revision)) return null;
       if (!succeeded) {
         AppFeedback.error('重做失败', action.description);
         return null;
@@ -836,16 +838,21 @@ class UndoService {
     return true;
   }
 
-  static Future<T> _enqueueOperation<T>(Future<T> Function() operation) {
-    final completer = Completer<T>();
-    _operationTail = _operationTail.then((_) async {
-      try {
-        completer.complete(await operation());
-      } catch (error, stackTrace) {
-        completer.completeError(error, stackTrace);
-      }
-    });
-    return completer.future;
+  /// 按入队时的账号串行执行。旧账号的网络等待不阻塞新账号的撤销。
+  static Future<T> _enqueueOperation<T>(
+    Future<T> Function(int revision) operation,
+  ) {
+    final revision = AccountSessionGuard.revision;
+    if (_operationRevision != revision) {
+      _operationRevision = revision;
+      _operationTail = Future<void>.value();
+    }
+    final result = _operationTail.then((_) => operation(revision));
+    _operationTail = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return result;
   }
 
   static void _rollbackUndo(UndoAction action) {
@@ -893,21 +900,18 @@ class UndoService {
   static ArticleModel? appliedFilterSnapshot(UndoAction action) {
     final article = action.article;
     return switch (action.type) {
-      UndoActionType.filterReject => _copyArticle(
-        article,
+      UndoActionType.filterReject => article.copyWith(
         isRead: true,
         filterReviewed: true,
         userAction: ArticleModel.userActionReject,
       ),
-      UndoActionType.misclassifyKeep => _copyArticle(
-        article,
+      UndoActionType.misclassifyKeep => article.copyWith(
         isRead: true,
         filterReviewed: true,
         isRejectedByAi: false,
         userAction: ArticleModel.userActionMisclassifyKeep,
       ),
-      UndoActionType.misclassifySpam => _copyArticle(
-        article,
+      UndoActionType.misclassifySpam => article.copyWith(
         isRead: true,
         filterReviewed: true,
         isRejectedByAi: true,
@@ -917,29 +921,10 @@ class UndoService {
     };
   }
 
-  static ArticleModel _copyArticle(
-    ArticleModel article, {
-    required bool isRead,
-    required bool filterReviewed,
-    bool? isRejectedByAi,
-    String? userAction,
-  }) {
-    return article.copyWith(
-      isRead: isRead,
-      isRejectedByAi: isRejectedByAi ?? article.isRejectedByAi,
-      filterReviewed: filterReviewed,
-      userAction: userAction ?? article.userAction,
-    );
-  }
-
   static ArticleModel _snapshotBeforeUnreadRestore(ArticleModel article) {
     // Restore classification metadata immediately, but leave the live timeline
     // item read until markAsUnreadLocal performs the single animated insertion.
-    return _copyArticle(
-      article,
-      isRead: true,
-      filterReviewed: article.filterReviewed,
-    );
+    return article.copyWith(isRead: true);
   }
 
   static Future<bool> _retrySync({

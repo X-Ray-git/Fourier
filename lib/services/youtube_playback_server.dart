@@ -6,6 +6,8 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'playback_proxy.dart' as proxy;
+
 abstract final class YouTubePlaybackServer {
   static const _assetRoot = 'assets/embed_video_player';
   static const _maxProxyRequestBytes = 2 * 1024 * 1024;
@@ -14,23 +16,6 @@ abstract final class YouTubePlaybackServer {
   static const _youtubeNoCookieOrigin = 'https://www.youtube-nocookie.com';
   static const _youtubeOrigin = 'https://www.youtube.com';
   static const _allowedMethods = {'GET', 'HEAD', 'POST'};
-  static const _requestHeadersToDrop = {
-    'accept-encoding',
-    'connection',
-    'content-length',
-    'cookie',
-    'host',
-    'origin',
-    'referer',
-    'transfer-encoding',
-  };
-  static const _responseHeadersToDrop = {
-    'connection',
-    'content-length',
-    'set-cookie',
-    'transfer-encoding',
-  };
-
   static final HttpClient _client = HttpClient()
     ..autoUncompress = false
     ..connectionTimeout = const Duration(seconds: 12);
@@ -220,12 +205,12 @@ abstract final class YouTubePlaybackServer {
           final host = target == null ? null : Uri.tryParse(target)?.host;
           debugPrint('[YouTubeProxy] preflight for ${host ?? 'unknown'}');
         }
-        await _sendStatus(request.response, HttpStatus.noContent);
+        await proxy.sendStatus(request.response, HttpStatus.noContent);
         return;
       }
       final segments = request.uri.pathSegments;
       if (segments.length != 2 || segments.first != state.capability) {
-        await _sendStatus(request.response, HttpStatus.notFound);
+        await proxy.sendStatus(request.response, HttpStatus.notFound);
         return;
       }
 
@@ -233,11 +218,14 @@ abstract final class YouTubePlaybackServer {
         case 'proxy':
           await _proxy(request);
         default:
-          await _sendStatus(request.response, HttpStatus.notFound);
+          await proxy.sendStatus(request.response, HttpStatus.notFound);
       }
     } catch (_) {
       try {
-        await _sendStatus(request.response, HttpStatus.internalServerError);
+        await proxy.sendStatus(
+          request.response,
+          HttpStatus.internalServerError,
+        );
       } catch (_) {
         // The client may already have disconnected from a streaming response.
       }
@@ -246,7 +234,7 @@ abstract final class YouTubePlaybackServer {
 
   static Future<void> _proxy(HttpRequest request) async {
     if (!_allowedMethods.contains(request.method)) {
-      await _sendStatus(
+      await proxy.sendStatus(
         request.response,
         HttpStatus.methodNotAllowed,
         allow: _allowedMethods.join(', '),
@@ -257,7 +245,7 @@ abstract final class YouTubePlaybackServer {
     final rawTarget = request.uri.queryParameters['target'];
     final target = rawTarget == null ? null : Uri.tryParse(rawTarget);
     if (target == null || !isAllowedProxyTarget(target)) {
-      await _sendStatus(request.response, HttpStatus.badRequest);
+      await proxy.sendStatus(request.response, HttpStatus.badRequest);
       return;
     }
 
@@ -265,7 +253,10 @@ abstract final class YouTubePlaybackServer {
         ? await _readBoundedBody(request)
         : const <int>[];
     if (body == null) {
-      await _sendStatus(request.response, HttpStatus.requestEntityTooLarge);
+      await proxy.sendStatus(
+        request.response,
+        HttpStatus.requestEntityTooLarge,
+      );
       return;
     }
     await _forward(request, target, body, redirectsRemaining: 4);
@@ -295,14 +286,7 @@ abstract final class YouTubePlaybackServer {
       localRequest.headers.value(HttpHeaders.rangeHeader),
     );
     try {
-      final upstream = await _client.openUrl(method, target);
-      upstream.followRedirects = false;
-      localRequest.headers.forEach((name, values) {
-        if (_requestHeadersToDrop.contains(name.toLowerCase())) return;
-        for (final value in values) {
-          upstream.headers.add(name, value);
-        }
-      });
+      final upstream = await proxy.openRequest(_client, localRequest, target);
       // Keep the WebView's real user agent. BotGuard fingerprints the actual
       // browser environment, so replacing it with a synthetic Chrome user
       // agent can make GenerateIT return only a fallback token.
@@ -318,7 +302,7 @@ abstract final class YouTubePlaybackServer {
       final redirectLocation = upstreamResponse.headers.value(
         HttpHeaders.locationHeader,
       );
-      if (_isRedirect(upstreamResponse.statusCode) &&
+      if (proxy.isRedirect(upstreamResponse.statusCode) &&
           redirectLocation != null) {
         _debugProxyLog(
           'redirect',
@@ -333,13 +317,13 @@ abstract final class YouTubePlaybackServer {
         );
         if (redirectsRemaining <= 0) {
           await upstreamResponse.drain<void>();
-          await _sendStatus(localRequest.response, HttpStatus.badGateway);
+          await proxy.sendStatus(localRequest.response, HttpStatus.badGateway);
           return;
         }
         final redirectedTarget = target.resolve(redirectLocation);
         await upstreamResponse.drain<void>();
         if (!isAllowedProxyTarget(redirectedTarget)) {
-          await _sendStatus(localRequest.response, HttpStatus.badGateway);
+          await proxy.sendStatus(localRequest.response, HttpStatus.badGateway);
           return;
         }
         await _forward(
@@ -359,7 +343,7 @@ abstract final class YouTubePlaybackServer {
           'resource': resource,
           'statusCode': upstreamResponse.statusCode,
           'headerMs': stopwatch.elapsedMilliseconds,
-          if (_isHostOrSubdomain(host, 'googlevideo.com'))
+          if (proxy.isHostOrSubdomain(host, 'googlevideo.com'))
             'hasPot': target.queryParameters.containsKey('pot'),
           if (itag != null && RegExp(r'^\d+$').hasMatch(itag)) 'itag': itag,
           if (localRequest.headers.value(HttpHeaders.rangeHeader) != null)
@@ -371,23 +355,7 @@ abstract final class YouTubePlaybackServer {
           'redirectsRemaining': redirectsRemaining,
         },
       );
-      final response = localRequest.response;
-      response.statusCode = upstreamResponse.statusCode;
-      upstreamResponse.headers.forEach((name, values) {
-        if (_responseHeadersToDrop.contains(name.toLowerCase())) return;
-        for (final value in values) {
-          response.headers.add(name, value);
-        }
-      });
-      response.headers
-        ..set(HttpHeaders.cacheControlHeader, 'no-store')
-        ..set('X-Content-Type-Options', 'nosniff');
-      if (localRequest.method == 'HEAD') {
-        await upstreamResponse.drain<void>();
-        await response.close();
-        return;
-      }
-      await upstreamResponse.pipe(response);
+      await proxy.forwardResponse(localRequest, upstreamResponse);
     } catch (e) {
       // 只记录安全诊断信息：目标 host、方法、重定向次数与错误类型，
       // 不记录完整签名 URL、Token 或请求体。
@@ -425,7 +393,7 @@ abstract final class YouTubePlaybackServer {
       return false;
     }
     final host = target.host.toLowerCase();
-    return _isHostOrSubdomain(host, 'youtube.com') ||
+    return proxy.isHostOrSubdomain(host, 'youtube.com') ||
         (host == 'www.youtube-nocookie.com' &&
             target.path.startsWith('/embed/')) ||
         host == 'youtubei.googleapis.com' ||
@@ -433,12 +401,12 @@ abstract final class YouTubePlaybackServer {
         (host == 'www.google.com' && target.path.startsWith('/js/th/')) ||
         host == 'uytfe.sandbox.google.com' ||
         host.endsWith('.sandbox.googleapis.com') ||
-        _isHostOrSubdomain(host, 'googlevideo.com');
+        proxy.isHostOrSubdomain(host, 'googlevideo.com');
   }
 
   static String _proxyResource(Uri target) {
     final host = target.host.toLowerCase();
-    if (_isHostOrSubdomain(host, 'googlevideo.com')) return 'media';
+    if (proxy.isHostOrSubdomain(host, 'googlevideo.com')) return 'media';
     if (target.path == '/youtubei/v1/player') return 'player-api';
     if (target.path == '/api/jnn/v1/GenerateIT' ||
         target.path == '/youtubei/v1/att/get') {
@@ -465,7 +433,7 @@ abstract final class YouTubePlaybackServer {
     List<int> body,
   ) {
     final host = target.host.toLowerCase();
-    if (_isHostOrSubdomain(host, 'youtube.com') &&
+    if (proxy.isHostOrSubdomain(host, 'youtube.com') &&
         target.path == '/api/jnn/v1/GenerateIT') {
       upstream.headers
         ..set('Origin', _youtubeOrigin)
@@ -477,7 +445,7 @@ abstract final class YouTubePlaybackServer {
       upstream.headers.set(HttpHeaders.refererHeader, _youtubeEmbedderUrl);
       return;
     }
-    if (!_isHostOrSubdomain(host, 'youtube.com') ||
+    if (!proxy.isHostOrSubdomain(host, 'youtube.com') ||
         target.path != '/youtubei/v1/player' ||
         body.isEmpty) {
       return;
@@ -518,26 +486,6 @@ abstract final class YouTubePlaybackServer {
       ..set('Access-Control-Allow-Methods', 'GET, HEAD, POST, OPTIONS')
       ..set('Access-Control-Allow-Headers', '*')
       ..set('Access-Control-Max-Age', '7200');
-  }
-
-  static bool _isHostOrSubdomain(String host, String domain) =>
-      host == domain || host.endsWith('.$domain');
-
-  static bool _isRedirect(int statusCode) =>
-      statusCode == HttpStatus.movedPermanently ||
-      statusCode == HttpStatus.found ||
-      statusCode == HttpStatus.seeOther ||
-      statusCode == HttpStatus.temporaryRedirect ||
-      statusCode == HttpStatus.permanentRedirect;
-
-  static Future<void> _sendStatus(
-    HttpResponse response,
-    int statusCode, {
-    String? allow,
-  }) async {
-    response.statusCode = statusCode;
-    if (allow != null) response.headers.set(HttpHeaders.allowHeader, allow);
-    await response.close();
   }
 }
 

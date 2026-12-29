@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fourier/services/article_image_cache_service.dart';
 
@@ -14,6 +15,22 @@ void main() {
   });
 
   group('ArticleImageCacheService 统一成功通知', () {
+    ValueListenable<ArticleImageRetryState> watch(
+      String articleId,
+      String imageUrl,
+    ) {
+      final state = ArticleImageCacheService.acquireRetryState(
+        articleId,
+        imageUrl,
+      );
+      addTearDown(
+        () => ArticleImageCacheService.releaseRetryState(articleId, imageUrl),
+      );
+      expect(state.value.retrying, isFalse);
+      expect(state.value.successRevision, 0);
+      return state;
+    }
+
     test('正文失败状态记录后，外部/全屏成功写入缓存会清除失败并推进 revision', () async {
       const articleId = 'entry-img';
       const imageUrl = 'https://example.com/image.jpg';
@@ -21,12 +38,7 @@ void main() {
       ArticleImageCacheService.recordFailure(articleId, imageUrl);
 
       // 正文占位订阅该图的 retry 状态。
-      final retryState = ArticleImageCacheService.acquireRetryState(
-        articleId,
-        imageUrl,
-      );
-      expect(retryState.value.retrying, isFalse);
-      expect(retryState.value.successRevision, 0);
+      final retryState = watch(articleId, imageUrl);
 
       // 外部/全屏成功下载后走统一成功通知路径。
       ArticleImageCacheService.notifyImageLoadedSuccessfully(
@@ -46,22 +58,22 @@ void main() {
       );
       await Future<void>.delayed(Duration.zero);
       expect(retryState.value.successRevision, 1);
-
-      ArticleImageCacheService.releaseRetryState(articleId, imageUrl);
     });
 
     test('未登记失败时成功通知是幂等空操作', () async {
       const articleId = 'entry-img-2';
       const imageUrl = 'https://example.com/ok.jpg';
-      final key = ArticleImageCacheService.cacheKey(articleId, imageUrl);
+      final retryState = watch(articleId, imageUrl);
 
-      ArticleImageCacheService.notifyImageLoadedSuccessfully(
-        articleId,
-        imageUrl,
-      );
-      await Future<void>.delayed(Duration.zero);
-      expect(key, isNotEmpty);
-      // 不抛异常即可；失败集合为空时不会产生 revision。
+      for (var i = 0; i < 2; i++) {
+        ArticleImageCacheService.notifyImageLoadedSuccessfully(
+          articleId,
+          imageUrl,
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(retryState.value.successRevision, 0);
+        expect(retryState.value.retrying, isFalse);
+      }
     });
   });
 }

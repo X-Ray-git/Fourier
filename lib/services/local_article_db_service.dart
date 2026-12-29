@@ -196,9 +196,7 @@ abstract final class LocalArticleDbService {
             ? item.filterReason
             : existing?.filterReason,
         filterReviewed: mergedReviewed,
-        filteredAt: mergedRejected
-            ? (item.filteredAt ?? existing?.filteredAt)
-            : null,
+        filteredAt: item.filteredAt ?? existing?.filteredAt,
         userAction: item.userAction ?? existing?.userAction,
       );
 
@@ -246,7 +244,6 @@ abstract final class LocalArticleDbService {
     final old = ArticleModel.fromCache(Map<String, dynamic>.from(raw));
     if (old.isRead == isRead) return;
     AnalysisEventLedger.recordReadStateChange(
-      entryId: entryId,
       isRead: isRead,
       before: old,
       source: source,

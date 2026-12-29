@@ -35,9 +35,45 @@ import '../../utils/storage.dart';
 import '../main/main_controller.dart';
 import 'app_licenses_page.dart';
 import 'task_center_page.dart';
+import 'widgets/android_badge_setting.dart';
+import 'widgets/android_update_dialog.dart';
 import 'widgets/mobile_settings_chrome.dart';
 
-/// 设置页 — Token 输入
+// Both the embedded settings page and the standalone route edit the same store.
+// Track writes even after lazy cards leave the tree; an import replaces their keys.
+final _settingsEdits = _SettingsEdits();
+
+class _SettingsEdits extends ChangeNotifier {
+  final _pending = <Future<void>>{};
+  bool importing = false;
+  int revision = 0;
+
+  Future<void> track(Future<void> operation) async {
+    _pending.add(operation);
+    try {
+      await operation;
+    } finally {
+      _pending.remove(operation);
+    }
+  }
+
+  Future<void> replace(Future<void> Function() apply) async {
+    if (importing) throw StateError('正在导入配置');
+    importing = true;
+    notifyListeners();
+    try {
+      // Each card handles its own write errors. Wait for its entire queue,
+      // including a possible second write for the vision model.
+      await Future.wait(_pending.map((task) => task.catchError((_) {})));
+      await apply();
+      revision++;
+    } finally {
+      importing = false;
+      notifyListeners();
+    }
+  }
+}
+
 class SettingsPage extends StatefulWidget {
   final bool showAppBar;
 
@@ -67,6 +103,7 @@ class _SettingsPageState extends State<SettingsPage> {
   final _macPromptKey = GlobalKey();
   final _macShortcutsKey = GlobalKey();
   final _macAboutKey = GlobalKey();
+  int _loadedRevision = _settingsEdits.revision;
   bool _obscureToken = true;
   bool _obscureDeepseekKey = true;
   bool _testingCredentials = false;
@@ -109,7 +146,7 @@ class _SettingsPageState extends State<SettingsPage> {
       await showDialog<void>(
         context: context,
         barrierDismissible: false,
-        builder: (_) => _AndroidUpdateDialog(release: release),
+        builder: (_) => AndroidUpdateDialog(release: release),
       );
     } on DioException catch (error) {
       if (!mounted) return;
@@ -136,6 +173,7 @@ class _SettingsPageState extends State<SettingsPage> {
     unawaited(_accountService.refreshProfileIfMissing());
 
     _loadPersistedSettings();
+    _settingsEdits.addListener(_onImportChanged);
     _relatedArticlesPreviewFocusNode.addListener(() {
       if (!_relatedArticlesPreviewFocusNode.hasFocus) {
         unawaited(_saveRelatedArticlesPreviewCount());
@@ -148,6 +186,16 @@ class _SettingsPageState extends State<SettingsPage> {
     _macosMaxFlingVelocityFocusNode.addListener(
       _onMacosFlingVelocityFocusChanged,
     );
+  }
+
+  void _onImportChanged() {
+    if (!mounted) return;
+    setState(() {
+      if (_loadedRevision != _settingsEdits.revision) {
+        _loadedRevision = _settingsEdits.revision;
+        _loadPersistedSettings();
+      }
+    });
   }
 
   void _loadPersistedSettings() {
@@ -190,6 +238,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   void dispose() {
+    _settingsEdits.removeListener(_onImportChanged);
     _tokenController.dispose();
     _deepseekApiKeyController.dispose();
     _relatedArticlesPreviewController.dispose();
@@ -222,62 +271,52 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
-  Future<bool> _saveCredentials({bool showSuccess = true}) async {
-    if (_changingAccount) return false;
+  Future<void> _saveCredentials() async {
+    if (_changingAccount) return;
     final token = SecurityUtils.normalizeCredential(_tokenController.text);
     final deepseekKey = _deepseekApiKeyController.text.trim();
 
     if (token.isEmpty) {
       AppFeedback.warning('认证未保存', '请填写 Session Token');
-      return false;
+      return;
     }
 
     if (!SecurityUtils.isSafeCookieValue(token) ||
         (deepseekKey.isNotEmpty &&
             !SecurityUtils.isSafeHeaderValue(deepseekKey))) {
       AppFeedback.error('认证未保存', '输入格式不合法，请检查是否包含换行或特殊分隔符');
-      return false;
+      return;
     }
 
     setState(() => _changingAccount = true);
     try {
       final candidate = await FoloAuthService.validateSessionToken(token);
-      if (!await _confirmAccountReplacement(candidate)) return false;
+      if (!mounted || !await _confirmAccountReplacement(candidate)) return;
       await _accountService.switchSessionToken(
         candidate.sessionToken,
         profile: candidate.profile,
+        deepseekKey: deepseekKey,
       );
-    } catch (error) {
-      AppFeedback.error('认证未保存', error.toString());
-      return false;
-    } finally {
-      if (mounted) setState(() => _changingAccount = false);
-    }
-
-    if (deepseekKey.isNotEmpty) {
       TranslationService.setApiKey(deepseekKey);
       SummaryService.setApiKey(deepseekKey);
-      GStorage.setting.put('deepseek_api_key', deepseekKey);
-    } else {
-      TranslationService.setApiKey('');
-      SummaryService.setApiKey('');
-      GStorage.setting.delete('deepseek_api_key');
-    }
-    if (showSuccess) {
+      if (!mounted) return;
       AppFeedback.success(
         '认证已保存',
         deepseekKey.isEmpty
             ? 'Folo 认证已更新，DeepSeek API Key 已清除'
             : 'Folo 与 DeepSeek 认证已更新',
       );
+    } catch (error) {
+      if (mounted) AppFeedback.error('认证未保存', error.toString());
+    } finally {
+      if (mounted) setState(() => _changingAccount = false);
     }
-    return true;
   }
 
   Future<bool> _confirmAccountReplacement(
     FoloAccountCandidate candidate,
   ) async {
-    final currentToken = _accountService.sessionToken?.trim() ?? '';
+    final currentToken = _accountService.sessionToken ?? '';
     if (currentToken.isEmpty || currentToken == candidate.sessionToken) {
       return true;
     }
@@ -288,8 +327,6 @@ class _SettingsPageState extends State<SettingsPage> {
         content:
             '将登录“${candidate.displayName}”。当前账号的本地文章、摘要、翻译、阅读记录、图片缓存和撤销历史会被清理；Prompt、AI 参数和界面偏好会保留。',
         confirmLabel: '清理并切换',
-        onCancel: () => Get.back(result: false),
-        onConfirm: () => Get.back(result: true),
       ),
     );
     return result == true;
@@ -395,6 +432,7 @@ class _SettingsPageState extends State<SettingsPage> {
       candidate.sessionToken,
       profile: candidate.profile,
     );
+    if (!mounted) return;
     _tokenController.text = candidate.sessionToken;
     AppFeedback.success('Folo 登录成功', '已登录 ${candidate.displayName}，正在重建本地内容');
   }
@@ -494,51 +532,55 @@ class _SettingsPageState extends State<SettingsPage> {
     return const _ConnectionTestResult(false, '网络连接失败');
   }
 
-  Future<void> _saveReadSyncWindowDays() async {
-    final previous = GStorage.setting.get(
-      StorageKeys.readSyncWindowDays,
-      defaultValue: AppConstants.defaultReadSyncWindowDays,
-    ) as int;
-    final readWindowDays = int.tryParse(
-      _readSyncWindowDaysController.text.trim(),
-    );
-    if (readWindowDays == null || readWindowDays < 1) {
-      _readSyncWindowDaysController.text = previous.toString();
-      AppFeedback.warning('已恢复原值', '已读拉取窗口请填写大于 0 的天数');
+  Future<void> _saveInteger({
+    required TextEditingController controller,
+    required String key,
+    required String label,
+    required String constraint,
+    required int defaultValue,
+    int minimum = 1,
+    int? maximum,
+    int? previousValue,
+  }) async {
+    if (_settingsEdits.importing) return;
+    final previous =
+        previousValue ??
+        GStorage.setting.get(key, defaultValue: defaultValue) as int;
+    final value = int.tryParse(controller.text.trim());
+    if (value == null ||
+        value < minimum ||
+        (maximum != null && value > maximum)) {
+      controller.text = previous.toString();
+      AppFeedback.warning('已恢复原值', '$label请填写$constraint');
       return;
     }
-    if (readWindowDays == previous) return;
+    if (value == previous) return;
+    final revision = _loadedRevision;
     try {
-      await GStorage.setting.put(
-        StorageKeys.readSyncWindowDays,
-        readWindowDays,
-      );
+      await GStorage.setting.put(key, value);
     } catch (_) {
-      _readSyncWindowDaysController.text = previous.toString();
-      AppFeedback.error('设置保存失败', '已读拉取窗口已恢复原值');
+      if (!mounted || revision != _loadedRevision) return;
+      controller.text = previous.toString();
+      AppFeedback.error('设置保存失败', '$label已恢复原值');
     }
   }
 
-  Future<void> _saveRelatedArticlesPreviewCount() async {
-    final previous = ArticleRelationService.previewCount;
-    final count = int.tryParse(_relatedArticlesPreviewController.text.trim());
-    if (count == null || count < 1) {
-      _relatedArticlesPreviewController.text = previous.toString();
-      AppFeedback.warning('已恢复原值', '相关文章默认展示条数请填写大于等于 1 的整数');
-      return;
-    }
-    if (count == previous) return;
-    try {
-      await GStorage.setting.put(
-        StorageKeys.relatedArticlesPreviewCount,
-        count,
-      );
-    } catch (_) {
-      if (!mounted) return;
-      _relatedArticlesPreviewController.text = previous.toString();
-      AppFeedback.error('设置保存失败', '相关文章默认展示条数已恢复原值');
-    }
-  }
+  Future<void> _saveReadSyncWindowDays() => _saveInteger(
+    controller: _readSyncWindowDaysController,
+    key: StorageKeys.readSyncWindowDays,
+    defaultValue: AppConstants.defaultReadSyncWindowDays,
+    label: '已读拉取窗口',
+    constraint: '大于 0 的天数',
+  );
+
+  Future<void> _saveRelatedArticlesPreviewCount() => _saveInteger(
+    controller: _relatedArticlesPreviewController,
+    key: StorageKeys.relatedArticlesPreviewCount,
+    previousValue: ArticleRelationService.previewCount,
+    defaultValue: AppConstants.defaultRelatedArticlesPreviewCount,
+    label: '相关文章默认展示条数',
+    constraint: '大于等于 1 的整数',
+  );
 
   Widget _relatedArticlesPreviewField() => _AutoSavedSettingsTextField(
     controller: _relatedArticlesPreviewController,
@@ -552,73 +594,54 @@ class _SettingsPageState extends State<SettingsPage> {
     onCommit: _saveRelatedArticlesPreviewCount,
   );
 
-  Future<void> _saveArticleContentMaxWidth() async {
-    final previous = GStorage.setting.get(
-      StorageKeys.articleContentMaxWidth,
-      defaultValue: AppConstants.defaultArticleContentMaxWidth,
-    ) as int;
-    final articleContentMaxWidth = int.tryParse(
-      _articleContentMaxWidthController.text.trim(),
-    );
-    if (articleContentMaxWidth == null ||
-        articleContentMaxWidth < 480 ||
-        articleContentMaxWidth > 1200) {
-      _articleContentMaxWidthController.text = previous.toString();
-      AppFeedback.warning('已恢复原值', '正文最大宽度请填写 480～1200 之间的整数');
-      return;
-    }
-    if (articleContentMaxWidth == previous) return;
-    try {
-      await GStorage.setting.put(
-        StorageKeys.articleContentMaxWidth,
-        articleContentMaxWidth,
-      );
-    } catch (_) {
-      _articleContentMaxWidthController.text = previous.toString();
-      AppFeedback.error('设置保存失败', '正文最大宽度已恢复原值');
-    }
-  }
+  Future<void> _saveArticleContentMaxWidth() => _saveInteger(
+    controller: _articleContentMaxWidthController,
+    key: StorageKeys.articleContentMaxWidth,
+    defaultValue: AppConstants.defaultArticleContentMaxWidth,
+    minimum: 480,
+    maximum: 1200,
+    label: '正文最大宽度',
+    constraint: '480～1200 之间的整数',
+  );
 
-  Future<void> _saveMacosMaxFlingVelocity() async {
-    final previous = GStorage.setting.get(
-      StorageKeys.macosMaxFlingVelocity,
-      defaultValue: AppConstants.defaultMacosMaxFlingVelocity,
-    ) as int;
-    final macosMaxFlingVelocity = int.tryParse(
-      _macosMaxFlingVelocityController.text.trim(),
-    );
-    if (macosMaxFlingVelocity == null ||
-        macosMaxFlingVelocity <
-            NoOverscrollIndicatorBehavior.macosMinFlingVelocity ||
-        macosMaxFlingVelocity >
-            NoOverscrollIndicatorBehavior.macosMaxAllowedFlingVelocity) {
-      _macosMaxFlingVelocityController.text = previous.toString();
-      AppFeedback.warning('已恢复原值', 'macOS 滚动惯性上限请填写 1000～8000 之间的整数');
-      return;
-    }
-    if (macosMaxFlingVelocity == previous) return;
-    try {
-      await GStorage.setting.put(
-        StorageKeys.macosMaxFlingVelocity,
-        macosMaxFlingVelocity,
-      );
-    } catch (_) {
-      _macosMaxFlingVelocityController.text = previous.toString();
-      AppFeedback.error('设置保存失败', 'macOS 滚动惯性上限已恢复原值');
-    }
-  }
+  Future<void> _saveMacosMaxFlingVelocity() => _saveInteger(
+    controller: _macosMaxFlingVelocityController,
+    key: StorageKeys.macosMaxFlingVelocity,
+    defaultValue: AppConstants.defaultMacosMaxFlingVelocity,
+    minimum: NoOverscrollIndicatorBehavior.macosMinFlingVelocity,
+    maximum: NoOverscrollIndicatorBehavior.macosMaxAllowedFlingVelocity,
+    label: 'macOS 滚动惯性上限',
+    constraint: '1000～8000 之间的整数',
+  );
 
   void _setBadgeStrategy(String value) {
     setState(() => _badgeStrategy = value);
     GStorage.setting.put(StorageKeys.badgeStrategy, value);
   }
 
+  Future<void> _setAndroidHapticsEnabled(bool enabled) async {
+    setState(() => _androidHapticsEnabled = enabled);
+    try {
+      await AndroidHapticsService.setEnabled(enabled);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _androidHapticsEnabled = AndroidHapticsService.isEnabled);
+      AppFeedback.error('设置保存失败', '触觉反馈已恢复原值');
+    }
+  }
+
+  static String _retryCountLabel(int value) =>
+      value == 0 ? '0 次（不重试）' : '$value 次';
+
   void _setAutoRetryMaxCount(int value) {
     setState(() => _autoRetryMaxCount = value);
     GStorage.setting.put('auto_retry_max_count', value);
   }
 
-  Future<void> _setArticleRelationEnabled(bool enabled) async {
+  Future<void> _setArticleRelationEnabled(bool enabled) =>
+      _settingsEdits.track(_persistArticleRelationEnabled(enabled));
+
+  Future<void> _persistArticleRelationEnabled(bool enabled) async {
     final previous = _articleRelationEnabled;
     setState(() => _articleRelationEnabled = enabled);
     try {
@@ -627,7 +650,8 @@ class _SettingsPageState extends State<SettingsPage> {
       try {
         await ArticleRelationWorker.setEnabled(previous);
       } catch (_) {}
-      if (mounted) setState(() => _articleRelationEnabled = previous);
+      if (!mounted) return;
+      setState(() => _articleRelationEnabled = previous);
       AppFeedback.error('设置保存失败', '关系建立开关已恢复原值');
     }
   }
@@ -657,12 +681,10 @@ class _SettingsPageState extends State<SettingsPage> {
     if (_changingAccount || !_accountService.isLoggedIn.value) return;
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => _SettingsConfirmDialog(
+      builder: (context) => const _SettingsConfirmDialog(
         title: '退出 Folo 账号',
         content: '将从 Fourier 移除当前登录并清理本地文章、摘要、翻译、阅读记录、图片缓存和撤销历史。Prompt、AI 参数、DeepSeek Key 和界面偏好会保留；浏览器中的 Folo 登录不会退出。',
         confirmLabel: '退出并清理',
-        onCancel: () => Get.back(result: false),
-        onConfirm: () => Get.back(result: true),
       ),
     );
     if (confirmed != true || !mounted) return;
@@ -670,10 +692,11 @@ class _SettingsPageState extends State<SettingsPage> {
     setState(() => _changingAccount = true);
     try {
       await _accountService.signOutLocally();
+      if (!mounted) return;
       _tokenController.clear();
       AppFeedback.info('已退出 Folo', '普通设置与 AI 配置均已保留');
     } catch (error) {
-      AppFeedback.error('退出失败', error.toString());
+      if (mounted) AppFeedback.error('退出失败', error.toString());
     } finally {
       if (mounted) setState(() => _changingAccount = false);
     }
@@ -686,12 +709,10 @@ class _SettingsPageState extends State<SettingsPage> {
         const content =
             '导出的 JSON 会包含 Folo 登录凭据、DeepSeek API Key、Prompt 和订阅源偏好。'
             '请只保存或发送给你信任的位置。';
-        return _SettingsConfirmDialog(
+        return const _SettingsConfirmDialog(
           title: '导出配置',
           content: content,
           confirmLabel: '导出到剪贴板',
-          onCancel: () => Get.back(result: false),
-          onConfirm: () => Get.back(result: true),
         );
       },
     );
@@ -704,13 +725,12 @@ class _SettingsPageState extends State<SettingsPage> {
       builder: (context) {
         const content =
             '将从剪贴板读取 Fourier 配置 JSON，并覆盖当前已保存的账号、AI、Prompt 和订阅源偏好设置。'
-            '文章缓存、已读历史、摘要和翻译结果不会被导入。';
-        return _SettingsConfirmDialog(
+            '文章缓存、已读历史、摘要和翻译结果不会被导入。'
+            '更换登录凭据或移除当前登录时，会清除本机现有的文章、阅读历史、摘要、翻译和媒体缓存。';
+        return const _SettingsConfirmDialog(
           title: '导入配置',
           content: content,
           confirmLabel: '从剪贴板导入',
-          onCancel: () => Get.back(result: false),
-          onConfirm: () => Get.back(result: true),
         );
       },
     );
@@ -725,29 +745,30 @@ class _SettingsPageState extends State<SettingsPage> {
         content:
             '$reason。继续导入会切换到配置中的账号，并清理当前账号保存在本机的文章、摘要、翻译、阅读记录和图片缓存；联网后 Fourier 会再次读取账号资料。',
         confirmLabel: '仍然导入',
-        onCancel: () => Get.back(result: false),
-        onConfirm: () => Get.back(result: true),
       ),
     );
     return result == true;
   }
 
   Future<void> _exportSettingsToClipboard() async {
-    if (!await _confirmSettingsExport()) return;
+    if (!await _confirmSettingsExport() || !mounted) return;
     try {
       final summary = await SettingsBackupService.exportToClipboard();
+      if (!mounted) return;
       AppFeedback.success('配置已导出', '已复制 ${summary.settingCount} 项设置到剪贴板');
     } catch (e) {
-      AppFeedback.error('导出失败', e.toString());
+      if (mounted) AppFeedback.error('导出失败', e.toString());
     }
   }
 
   Future<void> _importSettingsFromClipboard() async {
-    if (!await _confirmSettingsImport()) return;
+    if (_changingAccount || _settingsEdits.importing) return;
+    if (!await _confirmSettingsImport() || !mounted) return;
+    setState(() => _changingAccount = true);
     try {
       final payload = await SettingsBackupService.readFromClipboard();
-      final nextToken = payload.sessionToken?.trim() ?? '';
-      final currentToken = _accountService.sessionToken?.trim() ?? '';
+      final nextToken = payload.sessionToken ?? '';
+      final currentToken = _accountService.sessionToken ?? '';
       FoloAccountCandidate? candidate;
       if (nextToken.isNotEmpty && nextToken != currentToken) {
         try {
@@ -771,22 +792,24 @@ class _SettingsPageState extends State<SettingsPage> {
           );
         }
       }
-      final summary = await _accountService.applyAccountChange(
-        nextSessionToken: nextToken.isEmpty ? null : nextToken,
-        nextProfile: candidate?.profile,
-        persist: () async {
-          await SettingsBackupService.applyPayload(payload);
-          return payload.summary;
-        },
+      await _settingsEdits.replace(
+        () => SettingsBackupService.applyPayload(
+          payload,
+          account: _accountService,
+          profile: candidate?.profile,
+        ),
       );
       unawaited(_accountService.refreshProfileIfMissing());
-      setState(_loadPersistedSettings);
+      if (!mounted) return;
+      final summary = payload.summary;
       AppFeedback.success(
         '配置已导入',
         '已写入 ${summary.settingCount} 项设置，其中 ${summary.feedPreferenceCount} 项订阅源偏好',
       );
     } catch (e) {
-      AppFeedback.error('导入失败', e.toString());
+      if (mounted) AppFeedback.error('导入失败', e.toString());
+    } finally {
+      if (mounted) setState(() => _changingAccount = false);
     }
   }
 
@@ -961,6 +984,121 @@ class _SettingsPageState extends State<SettingsPage> {
     return IconButton(tooltip: tooltip, onPressed: onPressed, icon: Icon(icon));
   }
 
+  List<Widget> _modelCards({bool fallback = false}) => [
+    _LlmConfigCard(
+      key: ValueKey((_loadedRevision, 'models_translate')),
+      title: '翻译 LLM 参数',
+      defaultConfig: LlmConfig.translateDefault,
+      loadConfig: LlmConfig.loadTranslate,
+      saveConfig: LlmConfig.saveTranslate,
+      resetConfig: LlmConfig.resetTranslate,
+    ),
+    SizedBox(height: fallback ? 16 : 10),
+    _LlmConfigCard(
+      key: ValueKey((_loadedRevision, 'models_summary')),
+      title: '摘要 LLM 参数',
+      defaultConfig: LlmConfig.summaryDefault,
+      loadConfig: LlmConfig.loadSummary,
+      saveConfig: LlmConfig.saveSummary,
+      resetConfig: LlmConfig.resetSummary,
+      visionModelOptions: LlmConfig.supportedVisionModels,
+      loadVisionModel: LlmConfig.loadSummaryVisionModel,
+      saveVisionModel: LlmConfig.saveSummaryVisionModel,
+      onVisionModelChanged: () => setState(() {}),
+    ),
+    SizedBox(height: fallback ? 12 : 10),
+    _LlmConfigCard(
+      key: ValueKey((_loadedRevision, 'models_filter')),
+      title: '过滤 LLM 参数',
+      defaultConfig: LlmConfig.filterDefault,
+      loadConfig: LlmConfig.loadFilter,
+      saveConfig: LlmConfig.saveFilter,
+      resetConfig: LlmConfig.resetFilter,
+      visionModelOptions: LlmConfig.supportedVisionModels,
+      loadVisionModel: LlmConfig.loadFilterVisionModel,
+      saveVisionModel: LlmConfig.saveFilterVisionModel,
+      onVisionModelChanged: () => setState(() {}),
+    ),
+    if (!fallback) ...[
+      const SizedBox(height: 10),
+      _ArticleRelationFeatureToggle(
+        value: _articleRelationEnabled,
+        onChanged: _setArticleRelationEnabled,
+      ),
+    ],
+    SizedBox(height: fallback ? 12 : 10),
+    _LlmConfigCard(
+      key: ValueKey((_loadedRevision, 'models_relation')),
+      title: '关系判断 LLM 参数',
+      defaultConfig: LlmConfig.relationDefault,
+      loadConfig: LlmConfig.loadRelation,
+      saveConfig: LlmConfig.saveRelation,
+      resetConfig: LlmConfig.resetRelation,
+      concurrencyEditable: false,
+      showRelationSchedule: true,
+    ),
+  ];
+
+  List<Widget> _promptCards({bool mobile = false, double spacing = 10}) => [
+    _PromptCard(
+      key: ValueKey((_loadedRevision, 'prompts_summary')),
+      title: '摘要 AI Prompt',
+      subtitle: '自定义摘要内容与表达规则',
+      hintText: '输入摘要规则...',
+      emptyWarning: '请输入摘要规则',
+      savedMessage: '新摘要将从下次请求生效',
+      helpText: '这里只配置业务规则；程序会自动拼接文章标题和 HTML 正文。动态目标语言可保留 {targetLang}，响应结构与视觉转交由下方只读协议控制。',
+      protocolText: LlmMultimodalProtocol.summaryProtocolForDisplay(
+        visionModel: LlmConfig.loadSummaryVisionModel(),
+      ),
+      loadPrompt: () => SummaryService.getPrompt('{targetLang}'),
+      savePrompt: SummaryService.setPrompt,
+      resetPrompt: SummaryService.resetPrompt,
+    ),
+    SizedBox(height: spacing),
+    _PromptCard(
+      key: ValueKey((_loadedRevision, 'prompts_translate')),
+      title: '翻译 AI Prompt',
+      subtitle: '自定义翻译规则（返回必须是特定 JSON 格式）',
+      hintText: '输入翻译规则...',
+      emptyWarning: '请保留默认的 JSON 结构指令',
+      savedMessage: '新翻译将从下次请求生效',
+      helpText: mobile ? '程序会自动拼接文章或分块正文；动态目标语言可保留 {targetLang}。' : '这里配置 System Prompt。程序会自动拼接文章或分块正文作为 User Prompt；如需动态目标语言，可保留 {targetLang}。',
+      loadPrompt: () => TranslationService.getPrompt('{targetLang}'),
+      savePrompt: TranslationService.setPrompt,
+      resetPrompt: TranslationService.resetPrompt,
+    ),
+    SizedBox(height: spacing),
+    _PromptCard(
+      key: ValueKey((_loadedRevision, 'prompts_filter')),
+      title: 'AI 过滤 Prompt',
+      subtitle: '自定义文章过滤规则（LLM 判定）',
+      hintText: '输入过滤规则...',
+      emptyWarning: '请保留至少一条过滤规则',
+      savedMessage: '新过滤将从下次请求生效',
+      helpText: '这里只配置过滤标准；响应结构与视觉转交由下方只读协议控制。',
+      protocolText: LlmMultimodalProtocol.filterProtocolForDisplay(
+        visionModel: LlmConfig.loadFilterVisionModel(),
+      ),
+      loadPrompt: ArticleFilterService.getPrompt,
+      savePrompt: ArticleFilterService.setPrompt,
+      resetPrompt: ArticleFilterService.resetPrompt,
+    ),
+    SizedBox(height: spacing),
+    _PromptCard(
+      key: ValueKey((_loadedRevision, 'prompts_relation')),
+      title: '关系判断 Prompt',
+      subtitle: '自定义相关文章关系判断规则（返回必须是特定 JSON 格式）',
+      hintText: '输入关系判断规则...',
+      emptyWarning: '请保留默认的 JSON 结构和关系组约束',
+      savedMessage: '新关系批次将从下次请求生效',
+      helpText: '默认和自定义 Prompt 均接收 articles 和 new_ids。relation_groups 提供既有关系组，article_group_ids 列出文章所属的组。请勿依赖正文或当前已读状态。',
+      loadPrompt: ArticleRelationPromptService.getPrompt,
+      savePrompt: ArticleRelationPromptService.setPrompt,
+      resetPrompt: ArticleRelationPromptService.resetPrompt,
+    ),
+  ];
+
   Widget _buildMacOSScaffold(BuildContext context, ColorScheme colorScheme) {
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -973,325 +1111,205 @@ class _SettingsPageState extends State<SettingsPage> {
             children: [
               SizedBox(
                 width: 260,
-                child: _buildMacOSSettingsSidebar(context, colorScheme),
+                child: _buildMacOSSettingsSidebar(colorScheme),
               ),
               const SizedBox(width: 24),
               Expanded(
                 child: ScrollConfiguration(
                   behavior: ScrollConfiguration.of(context)
                       .copyWith(scrollbars: false),
-                  child: ListView(
+                  // Keep all six anchors mounted, even across expanded cards.
+                  child: SingleChildScrollView(
                     controller: _macSettingsScrollController,
-                    padding: EdgeInsets.zero,
-                    children: [
-                      _MacSettingsSection(
-                        key: _macAuthKey,
-                        icon: Icons.key_rounded,
-                        title: '服务认证',
-                        subtitle: 'Folo 与 DeepSeek 凭据只保存在本机。',
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            AppGlassButton(
-                              label: _loggingIn
-                                  ? '正在连接 Folo…'
-                                  : _accountService.isLoggedIn.value
-                                  ? '在浏览器中重新登录 Folo'
-                                  : '使用浏览器登录 Folo',
-                              icon: Icons.open_in_browser_rounded,
-                              loading: _loggingIn,
-                              onPressed: _changingAccount
-                                  ? null
-                                  : () => unawaited(_loginWithBrowser()),
-                              role: AppGlassButtonRole.primary,
-                              expand: true,
-                            ),
-                            const SizedBox(height: 12),
-                            Text(
-                              '也可以手动填写长期 Session Token',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: colorScheme.onSurfaceVariant,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _MacSettingsSection(
+                          key: _macAuthKey,
+                          icon: Icons.key_rounded,
+                          title: '服务认证',
+                          subtitle: 'Folo 与 DeepSeek 凭据只保存在本机。',
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              AppGlassButton(
+                                label: _loggingIn
+                                    ? '正在连接 Folo…'
+                                    : _accountService.isLoggedIn.value
+                                    ? '在浏览器中重新登录 Folo'
+                                    : '使用浏览器登录 Folo',
+                                icon: Icons.open_in_browser_rounded,
+                                loading: _loggingIn,
+                                onPressed: _changingAccount
+                                    ? null
+                                    : () => unawaited(_loginWithBrowser()),
+                                role: AppGlassButtonRole.primary,
+                                expand: true,
                               ),
-                            ),
-                            const SizedBox(height: 8),
-                            AppGlassTextField(
-                              controller: _tokenController,
-                              label: 'Session Token',
-                              hint: 'T9VlefMC...',
-                              suffixIcon: _visibilityToggleButton(
-                                obscured: _obscureToken,
-                                onPressed: () {
-                                  setState(
-                                    () => _obscureToken = !_obscureToken,
-                                  );
-                                },
+                              const SizedBox(height: 12),
+                              Text(
+                                '也可以手动填写长期 Session Token',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
                               ),
-                              obscureText: _obscureToken,
-                              textInputAction: TextInputAction.next,
-                            ),
-                            const SizedBox(height: 12),
-                            AppGlassTextField(
-                              controller: _deepseekApiKeyController,
-                              label: 'DeepSeek API Key',
-                              hint: 'sk-...',
-                              helper: '翻译、摘要和过滤共用此 Key',
-                              suffixIcon: _visibilityToggleButton(
-                                obscured: _obscureDeepseekKey,
-                                onPressed: () {
-                                  setState(
-                                    () => _obscureDeepseekKey =
-                                        !_obscureDeepseekKey,
-                                  );
-                                },
-                              ),
-                              obscureText: _obscureDeepseekKey,
-                              textInputAction: TextInputAction.done,
-                            ),
-                            const SizedBox(height: 12),
-                            _CredentialActions(
-                              useGlass: true,
-                              testing: _testingCredentials || _changingAccount,
-                              onTest: _testCredentials,
-                              onSave: _saveCredentials,
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      _MacSettingsSection(
-                        key: _macPreferencesKey,
-                        icon: Icons.tune_rounded,
-                        title: '阅读与后台偏好',
-                        subtitle: '控制桌面角标、文章宽度、已读同步和后台任务容错。',
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            _MacGlassSegmentedField<String>(
-                              value: _appearanceMode,
-                              labelFor: _appearanceModeLabel,
-                              options: const ['system', 'light', 'dark'],
-                              label: '外观模式',
-                              helper: '选择后立即生效；跟随系统会响应 macOS 外观变化',
-                              onChanged: _setAppearanceMode,
-                            ),
-                            const SizedBox(height: 12),
-                            _MacSettingsGrid(
-                              children: [
-                                _MacGlassSelectField<String>(
-                                  value: _badgeStrategy,
-                                  labelFor: (value) => switch (value) {
-                                    'unread_count' => '显示未读数量',
-                                    'dot_only' => '仅显示红点',
-                                    'off' => '关闭角标',
-                                    _ => value,
+                              const SizedBox(height: 8),
+                              AppGlassTextField(
+                                controller: _tokenController,
+                                label: 'Session Token',
+                                hint: 'T9VlefMC...',
+                                suffixIcon: _visibilityToggleButton(
+                                  obscured: _obscureToken,
+                                  onPressed: () {
+                                    setState(
+                                      () => _obscureToken = !_obscureToken,
+                                    );
                                   },
-                                  options: const [
-                                    'unread_count',
-                                    'dot_only',
-                                    'off',
-                                  ],
-                                  label: '桌面角标显示规则',
-                                  helper: '退到后台后图标右上角的红点行为',
-                                  onChanged: _setBadgeStrategy,
                                 ),
-                                _AutoSavedSettingsTextField(
-                                  controller: _articleContentMaxWidthController,
-                                  focusNode: _articleContentMaxWidthFocusNode,
-                                  label: '正文最大宽度（px）',
-                                  useGlass: true,
-                                  hint: '720',
-                                  helper: 'macOS 文章页生效；建议 640～800 之间调试',
-                                  keyboardType: TextInputType.number,
-                                  inputFormatters: [
-                                    FilteringTextInputFormatter.digitsOnly,
-                                  ],
-                                  onCommit: _saveArticleContentMaxWidth,
-                                ),
-                                _AutoSavedSettingsTextField(
-                                  controller: _macosMaxFlingVelocityController,
-                                  focusNode: _macosMaxFlingVelocityFocusNode,
-                                  label: 'macOS 滚动惯性上限',
-                                  useGlass: true,
-                                  hint: '4500',
-                                  helper: '限制松手后的惯性滚动速度；范围 1000～8000，默认 4500',
-                                  keyboardType: TextInputType.number,
-                                  inputFormatters: [
-                                    FilteringTextInputFormatter.digitsOnly,
-                                  ],
-                                  onCommit: _saveMacosMaxFlingVelocity,
-                                ),
-                                _relatedArticlesPreviewField(),
-                                _AutoSavedSettingsTextField(
-                                  controller: _readSyncWindowDaysController,
-                                  focusNode: _readSyncWindowDaysFocusNode,
-                                  label: '已读拉取窗口（天）',
-                                  useGlass: true,
-                                  hint: '2',
-                                  helper: '后台静默拉取最近已读文章的时间范围',
-                                  keyboardType: TextInputType.number,
-                                  inputFormatters: [
-                                    FilteringTextInputFormatter.digitsOnly,
-                                  ],
-                                  onCommit: _saveReadSyncWindowDays,
-                                ),
-                                _MacGlassSelectField<int>(
-                                  value: _autoRetryMaxCount,
-                                  labelFor: (value) => switch (value) {
-                                    0 => '0 次（不重试）',
-                                    1 => '1 次',
-                                    3 => '3 次',
-                                    5 => '5 次',
-                                    _ => '$value 次',
+                                obscureText: _obscureToken,
+                                textInputAction: TextInputAction.next,
+                              ),
+                              const SizedBox(height: 12),
+                              AppGlassTextField(
+                                controller: _deepseekApiKeyController,
+                                label: 'DeepSeek API Key',
+                                hint: 'sk-...',
+                                helper: '翻译、摘要和过滤共用此 Key',
+                                suffixIcon: _visibilityToggleButton(
+                                  obscured: _obscureDeepseekKey,
+                                  onPressed: () {
+                                    setState(
+                                      () => _obscureDeepseekKey =
+                                          !_obscureDeepseekKey,
+                                    );
                                   },
-                                  options: const [0, 1, 3, 5],
-                                  label: '自动重试次数',
-                                  helper: '设为 0 表示不重试',
-                                  onChanged: _setAutoRetryMaxCount,
                                 ),
-                              ],
-                            ),
-                          ],
+                                obscureText: _obscureDeepseekKey,
+                                textInputAction: TextInputAction.done,
+                              ),
+                              const SizedBox(height: 12),
+                              _CredentialActions(
+                                useGlass: true,
+                                testing:
+                                    _testingCredentials || _changingAccount,
+                                onTest: _testCredentials,
+                                onSave: _saveCredentials,
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 14),
-                      _MacSettingsSection(
-                        key: _macAiKey,
-                        icon: Icons.auto_awesome_rounded,
-                        title: 'AI 服务与模型参数',
-                        subtitle: '分别调整翻译、摘要、过滤和关系判断任务的模型参数。',
-                        child: Column(
-                          children: [
-                            _LlmConfigCard(
-                              title: '翻译 LLM 参数',
-                              defaultConfig: LlmConfig.translateDefault,
-                              loadConfig: LlmConfig.loadTranslate,
-                              saveConfig: LlmConfig.saveTranslate,
-                              resetConfig: LlmConfig.resetTranslate,
-                            ),
-                            const SizedBox(height: 10),
-                            _LlmConfigCard(
-                              title: '摘要 LLM 参数',
-                              defaultConfig: LlmConfig.summaryDefault,
-                              loadConfig: LlmConfig.loadSummary,
-                              saveConfig: LlmConfig.saveSummary,
-                              resetConfig: LlmConfig.resetSummary,
-                              visionModelOptions:
-                                  LlmConfig.supportedVisionModels,
-                              loadVisionModel: LlmConfig.loadSummaryVisionModel,
-                              saveVisionModel: LlmConfig.saveSummaryVisionModel,
-                              onVisionModelChanged: () => setState(() {}),
-                            ),
-                            const SizedBox(height: 10),
-                            _LlmConfigCard(
-                              title: '过滤 LLM 参数',
-                              defaultConfig: LlmConfig.filterDefault,
-                              loadConfig: LlmConfig.loadFilter,
-                              saveConfig: LlmConfig.saveFilter,
-                              resetConfig: LlmConfig.resetFilter,
-                              visionModelOptions:
-                                  LlmConfig.supportedVisionModels,
-                              loadVisionModel: LlmConfig.loadFilterVisionModel,
-                              saveVisionModel: LlmConfig.saveFilterVisionModel,
-                              onVisionModelChanged: () => setState(() {}),
-                            ),
-                            const SizedBox(height: 10),
-                            _ArticleRelationFeatureToggle(
-                              value: _articleRelationEnabled,
-                              onChanged: _setArticleRelationEnabled,
-                            ),
-                            const SizedBox(height: 10),
-                            _LlmConfigCard(
-                              title: '关系判断 LLM 参数',
-                              defaultConfig: LlmConfig.relationDefault,
-                              loadConfig: LlmConfig.loadRelation,
-                              saveConfig: LlmConfig.saveRelation,
-                              resetConfig: LlmConfig.resetRelation,
-                              concurrencyEditable: false,
-                              showRelationSchedule: true,
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      _MacSettingsSection(
-                        key: _macPromptKey,
-                        icon: Icons.edit_note_rounded,
-                        title: 'Prompt',
-                        subtitle: '自定义摘要、翻译、质量过滤和关系判断规则。修改后从下一次请求开始生效。',
-                        child: Column(
-                          children: [
-                            _PromptCard(
-                              title: '摘要 AI Prompt',
-                              subtitle: '自定义摘要内容与表达规则',
-                              hintText: '输入摘要规则...',
-                              emptyWarning: '请输入摘要规则',
-                              savedMessage: '新摘要将从下次请求生效',
-                              helpText: '这里只配置业务规则；程序会自动拼接文章标题和 HTML 正文。动态目标语言可保留 {targetLang}，响应结构与视觉转交由下方只读协议控制。',
-                              protocolText:
-                                  LlmMultimodalProtocol.summaryProtocolForDisplay(
-                                    visionModel:
-                                        LlmConfig.loadSummaryVisionModel(),
+                        const SizedBox(height: 14),
+                        _MacSettingsSection(
+                          key: _macPreferencesKey,
+                          icon: Icons.tune_rounded,
+                          title: '阅读与后台偏好',
+                          subtitle: '调整外观、阅读排版、已读同步和后台任务容错。',
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              _MacGlassSegmentedField<String>(
+                                value: _appearanceMode,
+                                labelFor: _appearanceModeLabel,
+                                options: const ['system', 'light', 'dark'],
+                                label: '外观模式',
+                                helper: '选择后立即生效；跟随系统会响应 macOS 外观变化',
+                                onChanged: _setAppearanceMode,
+                              ),
+                              const SizedBox(height: 12),
+                              _MacSettingsGrid(
+                                children: [
+                                  _AutoSavedSettingsTextField(
+                                    controller:
+                                        _articleContentMaxWidthController,
+                                    focusNode: _articleContentMaxWidthFocusNode,
+                                    label: '正文最大宽度（px）',
+                                    useGlass: true,
+                                    hint: '720',
+                                    helper: 'macOS 文章页生效；建议 640～800 之间调试',
+                                    keyboardType: TextInputType.number,
+                                    inputFormatters: [
+                                      FilteringTextInputFormatter.digitsOnly,
+                                    ],
+                                    onCommit: _saveArticleContentMaxWidth,
                                   ),
-                              loadPrompt: () =>
-                                  SummaryService.getPrompt('{targetLang}'),
-                              savePrompt: SummaryService.setPrompt,
-                              resetPrompt: SummaryService.resetPrompt,
-                            ),
-                            const SizedBox(height: 10),
-                            _PromptCard(
-                              title: '翻译 AI Prompt',
-                              subtitle: '自定义翻译规则（返回必须是特定 JSON 格式）',
-                              hintText: '输入翻译规则...',
-                              emptyWarning: '请保留默认的 JSON 结构指令',
-                              savedMessage: '新翻译将从下次请求生效',
-                              helpText: '这里配置 System Prompt。程序会自动拼接文章或分块正文作为 User Prompt；如需动态目标语言，可保留 {targetLang}。',
-                              loadPrompt: () =>
-                                  TranslationService.getPrompt('{targetLang}'),
-                              savePrompt: TranslationService.setPrompt,
-                              resetPrompt: TranslationService.resetPrompt,
-                            ),
-                            const SizedBox(height: 10),
-                            _PromptCard(
-                              title: 'AI 过滤 Prompt',
-                              subtitle: '自定义文章过滤规则（LLM 判定）',
-                              hintText: '输入过滤规则...',
-                              emptyWarning: '请保留至少一条过滤规则',
-                              savedMessage: '新过滤将从下次请求生效',
-                              helpText: '这里只配置过滤标准；响应结构与视觉转交由下方只读协议控制。',
-                              protocolText:
-                                  LlmMultimodalProtocol.filterProtocolForDisplay(
-                                    visionModel:
-                                        LlmConfig.loadFilterVisionModel(),
+                                  _AutoSavedSettingsTextField(
+                                    controller:
+                                        _macosMaxFlingVelocityController,
+                                    focusNode: _macosMaxFlingVelocityFocusNode,
+                                    label: 'macOS 滚动惯性上限',
+                                    useGlass: true,
+                                    hint: '4500',
+                                    helper: '限制松手后的惯性滚动速度；范围 1000～8000，默认 4500',
+                                    keyboardType: TextInputType.number,
+                                    inputFormatters: [
+                                      FilteringTextInputFormatter.digitsOnly,
+                                    ],
+                                    onCommit: _saveMacosMaxFlingVelocity,
                                   ),
-                              loadPrompt: ArticleFilterService.getPrompt,
-                              savePrompt: ArticleFilterService.setPrompt,
-                              resetPrompt: ArticleFilterService.resetPrompt,
-                            ),
-                            const SizedBox(height: 10),
-                            _RelationPromptCard(),
-                          ],
+                                  _relatedArticlesPreviewField(),
+                                  _AutoSavedSettingsTextField(
+                                    controller: _readSyncWindowDaysController,
+                                    focusNode: _readSyncWindowDaysFocusNode,
+                                    label: '已读拉取窗口（天）',
+                                    useGlass: true,
+                                    hint: '2',
+                                    helper: '后台静默拉取最近已读文章的时间范围',
+                                    keyboardType: TextInputType.number,
+                                    inputFormatters: [
+                                      FilteringTextInputFormatter.digitsOnly,
+                                    ],
+                                    onCommit: _saveReadSyncWindowDays,
+                                  ),
+                                  _MacGlassSelectField<int>(
+                                    value: _autoRetryMaxCount,
+                                    labelFor: _retryCountLabel,
+                                    options: const [0, 1, 3, 5],
+                                    label: '自动重试次数',
+                                    helper: '设为 0 表示不重试',
+                                    onChanged: _setAutoRetryMaxCount,
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 14),
-                      _MacSettingsSection(
-                        key: _macShortcutsKey,
-                        icon: Icons.keyboard_rounded,
-                        title: '快捷键',
-                        subtitle: 'macOS 端常用键盘操作。',
-                        child: Column(
-                          children: _buildMacShortcutItems(context),
+                        const SizedBox(height: 14),
+                        _MacSettingsSection(
+                          key: _macAiKey,
+                          icon: Icons.auto_awesome_rounded,
+                          title: 'AI 服务与模型参数',
+                          subtitle: '分别调整翻译、摘要、过滤和关系判断任务的模型参数。',
+                          child: Column(children: _modelCards()),
                         ),
-                      ),
-                      const SizedBox(height: 14),
-                      _MacSettingsSection(
-                        key: _macAboutKey,
-                        icon: Icons.info_outline_rounded,
-                        title: '关于',
-                        subtitle: '版本、项目边界和服务信息。',
-                        child: _buildMacAboutContent(context, colorScheme),
-                      ),
-                    ],
+                        const SizedBox(height: 14),
+                        _MacSettingsSection(
+                          key: _macPromptKey,
+                          icon: Icons.edit_note_rounded,
+                          title: 'Prompt',
+                          subtitle: '自定义摘要、翻译、质量过滤和关系判断规则。修改后从下一次请求开始生效。',
+                          child: Column(children: _promptCards()),
+                        ),
+                        const SizedBox(height: 14),
+                        _MacSettingsSection(
+                          key: _macShortcutsKey,
+                          icon: Icons.keyboard_rounded,
+                          title: '快捷键',
+                          subtitle: 'macOS 端常用键盘操作。',
+                          child: Column(
+                            children: _buildMacShortcutItems(context),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        _MacSettingsSection(
+                          key: _macAboutKey,
+                          icon: Icons.info_outline_rounded,
+                          title: '关于',
+                          subtitle: '版本、项目边界和服务信息。',
+                          child: _buildMacAboutContent(colorScheme),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -1302,10 +1320,7 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  Widget _buildMacOSSettingsSidebar(
-    BuildContext context,
-    ColorScheme colorScheme,
-  ) {
+  Widget _buildMacOSSettingsSidebar(ColorScheme colorScheme) {
     final navItems = [
       (Icons.key_rounded, '认证', _macAuthKey),
       (Icons.tune_rounded, '偏好', _macPreferencesKey),
@@ -1390,7 +1405,9 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               const SizedBox(height: 8),
               AppGlassButton(
-                onPressed: _importSettingsFromClipboard,
+                onPressed: _changingAccount
+                    ? null
+                    : _importSettingsFromClipboard,
                 icon: Icons.download_rounded,
                 label: '从剪贴板导入',
                 expand: true,
@@ -1424,7 +1441,7 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  Widget _buildMacAboutContent(BuildContext context, ColorScheme colorScheme) {
+  Widget _buildMacAboutContent(ColorScheme colorScheme) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1658,19 +1675,17 @@ class _SettingsPageState extends State<SettingsPage> {
                     onChanged: _setAppearanceMode,
                   ),
                   const SizedBox(height: 12),
-                  MobileSettingsSelectField<String>(
+                  AndroidBadgeSetting(
                     value: _badgeStrategy,
-                    options: const ['unread_count', 'dot_only', 'off'],
-                    labelFor: (value) {
-                      return switch (value) {
-                        'unread_count' => '显示未读数量',
-                        'dot_only' => '仅显示红点',
-                        'off' => '关闭角标',
-                        _ => value,
-                      };
-                    },
-                    label: '应用角标',
                     onChanged: _setBadgeStrategy,
+                  ),
+                  const SizedBox(height: 12),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('触觉反馈'),
+                    subtitle: const Text('文章翻页、侧滑确认和切换已读时轻微振动'),
+                    value: _androidHapticsEnabled,
+                    onChanged: _setAndroidHapticsEnabled,
                   ),
                   const SizedBox(height: 12),
                   _relatedArticlesPreviewField(),
@@ -1690,15 +1705,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   MobileSettingsSelectField<int>(
                     value: _autoRetryMaxCount,
                     options: const [0, 1, 3, 5],
-                    labelFor: (value) {
-                      return switch (value) {
-                        0 => '0 次（不重试）',
-                        1 => '1 次',
-                        3 => '3 次',
-                        5 => '5 次',
-                        _ => '$value 次',
-                      };
-                    },
+                    labelFor: _retryCountLabel,
                     label: '自动重试次数',
                     onChanged: _setAutoRetryMaxCount,
                   ),
@@ -1725,7 +1732,9 @@ class _SettingsPageState extends State<SettingsPage> {
                   const SizedBox(width: 10),
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed: _importSettingsFromClipboard,
+                      onPressed: _changingAccount
+                          ? null
+                          : _importSettingsFromClipboard,
                       icon: const Icon(Icons.download_rounded, size: 18),
                       label: const Text('导入'),
                     ),
@@ -1739,101 +1748,14 @@ class _SettingsPageState extends State<SettingsPage> {
               title: 'AI 模型参数',
               subtitle: '离散选择立即保存；数值在完成编辑后保存',
             ),
-            _LlmConfigCard(
-              title: '翻译 LLM 参数',
-              defaultConfig: LlmConfig.translateDefault,
-              loadConfig: LlmConfig.loadTranslate,
-              saveConfig: LlmConfig.saveTranslate,
-              resetConfig: LlmConfig.resetTranslate,
-            ),
-            const SizedBox(height: 10),
-            _LlmConfigCard(
-              title: '摘要 LLM 参数',
-              defaultConfig: LlmConfig.summaryDefault,
-              loadConfig: LlmConfig.loadSummary,
-              saveConfig: LlmConfig.saveSummary,
-              resetConfig: LlmConfig.resetSummary,
-              visionModelOptions: LlmConfig.supportedVisionModels,
-              loadVisionModel: LlmConfig.loadSummaryVisionModel,
-              saveVisionModel: LlmConfig.saveSummaryVisionModel,
-              onVisionModelChanged: () => setState(() {}),
-            ),
-            const SizedBox(height: 10),
-            _LlmConfigCard(
-              title: '过滤 LLM 参数',
-              defaultConfig: LlmConfig.filterDefault,
-              loadConfig: LlmConfig.loadFilter,
-              saveConfig: LlmConfig.saveFilter,
-              resetConfig: LlmConfig.resetFilter,
-              visionModelOptions: LlmConfig.supportedVisionModels,
-              loadVisionModel: LlmConfig.loadFilterVisionModel,
-              saveVisionModel: LlmConfig.saveFilterVisionModel,
-              onVisionModelChanged: () => setState(() {}),
-            ),
-            const SizedBox(height: 10),
-            _ArticleRelationFeatureToggle(
-              value: _articleRelationEnabled,
-              onChanged: _setArticleRelationEnabled,
-            ),
-            const SizedBox(height: 10),
-            _LlmConfigCard(
-              title: '关系判断 LLM 参数',
-              defaultConfig: LlmConfig.relationDefault,
-              loadConfig: LlmConfig.loadRelation,
-              saveConfig: LlmConfig.saveRelation,
-              resetConfig: LlmConfig.resetRelation,
-              concurrencyEditable: false,
-              showRelationSchedule: true,
-            ),
+            ..._modelCards(),
             const SizedBox(height: 24),
             const MobileSettingsSectionHeader(
               icon: Icons.notes_rounded,
               title: 'Prompt',
               subtitle: '自定义摘要、翻译、质量过滤和关系判断规则',
             ),
-            _PromptCard(
-              title: '摘要 AI Prompt',
-              subtitle: '自定义摘要内容与表达规则',
-              hintText: '输入摘要规则...',
-              emptyWarning: '请输入摘要规则',
-              savedMessage: '新摘要将从下次请求生效',
-              helpText: '这里只配置业务规则；程序会自动拼接文章标题和 HTML 正文。动态目标语言可保留 {targetLang}，响应结构与视觉转交由下方只读协议控制。',
-              protocolText: LlmMultimodalProtocol.summaryProtocolForDisplay(
-                visionModel: LlmConfig.loadSummaryVisionModel(),
-              ),
-              loadPrompt: () => SummaryService.getPrompt('{targetLang}'),
-              savePrompt: SummaryService.setPrompt,
-              resetPrompt: SummaryService.resetPrompt,
-            ),
-            const SizedBox(height: 10),
-            _PromptCard(
-              title: '翻译 AI Prompt',
-              subtitle: '自定义翻译规则（返回必须是特定 JSON 格式）',
-              hintText: '输入翻译规则...',
-              emptyWarning: '请保留默认的 JSON 结构指令',
-              savedMessage: '新翻译将从下次请求生效',
-              helpText: '程序会自动拼接文章或分块正文；动态目标语言可保留 {targetLang}。',
-              loadPrompt: () => TranslationService.getPrompt('{targetLang}'),
-              savePrompt: TranslationService.setPrompt,
-              resetPrompt: TranslationService.resetPrompt,
-            ),
-            const SizedBox(height: 10),
-            _PromptCard(
-              title: 'AI 过滤 Prompt',
-              subtitle: '自定义文章过滤规则（LLM 判定）',
-              hintText: '输入过滤规则...',
-              emptyWarning: '请保留至少一条过滤规则',
-              savedMessage: '新过滤将从下次请求生效',
-              helpText: '这里只配置过滤标准；响应结构与视觉转交由下方只读协议控制。',
-              protocolText: LlmMultimodalProtocol.filterProtocolForDisplay(
-                visionModel: LlmConfig.loadFilterVisionModel(),
-              ),
-              loadPrompt: ArticleFilterService.getPrompt,
-              savePrompt: ArticleFilterService.setPrompt,
-              resetPrompt: ArticleFilterService.resetPrompt,
-            ),
-            const SizedBox(height: 10),
-            _RelationPromptCard(),
+            ..._promptCards(mobile: true),
             const SizedBox(height: 24),
             const MobileSettingsSectionHeader(
               icon: Icons.info_outline_rounded,
@@ -1903,6 +1825,16 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) {
+    return AbsorbPointer(
+      absorbing: _settingsEdits.importing,
+      child: ExcludeFocus(
+        excluding: _settingsEdits.importing,
+        child: _buildScaffold(context),
+      ),
+    );
+  }
+
+  Widget _buildScaffold(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
 
     if (Platform.isMacOS) {
@@ -1917,18 +1849,6 @@ class _SettingsPageState extends State<SettingsPage> {
       extendBodyBehindAppBar: true,
       appBar: widget.showAppBar
           ? AppBar(
-              leadingWidth: Platform.isMacOS ? 88 : null,
-              leading: Platform.isMacOS && Navigator.of(context).canPop()
-                  ? Padding(
-                      padding: const EdgeInsets.only(left: 66),
-                      child: AppGlassIconButton(
-                        icon: Icons.arrow_back_ios_new_rounded,
-                        tooltip: '返回',
-                        onPressed: Get.back,
-                        useOwnLayer: false,
-                      ),
-                    )
-                  : null,
               title: const Text('设置'),
               centerTitle: true,
               backgroundColor: colorScheme.surface.withValues(alpha: 0.7),
@@ -1948,7 +1868,7 @@ class _SettingsPageState extends State<SettingsPage> {
           MediaQuery.paddingOf(context).top + 8,
           16,
           MediaQuery.paddingOf(context).bottom +
-              (Platform.isMacOS ? 0 : kBottomNavigationBarHeight) +
+              kBottomNavigationBarHeight +
               32,
         ),
         children: [
@@ -1981,7 +1901,6 @@ class _SettingsPageState extends State<SettingsPage> {
 
           const SizedBox(height: 24),
 
-          // 服务认证
           Text(
             '服务认证',
             style: TextStyle(
@@ -2050,7 +1969,6 @@ class _SettingsPageState extends State<SettingsPage> {
 
           const SizedBox(height: 32),
 
-          // 外观模式
           Text(
             '外观模式',
             style: TextStyle(
@@ -2085,7 +2003,6 @@ class _SettingsPageState extends State<SettingsPage> {
 
           const SizedBox(height: 32),
 
-          // 通知与角标
           Text(
             '通知与角标',
             style: TextStyle(
@@ -2119,39 +2036,6 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
 
           const SizedBox(height: 32),
-
-          // 交互反馈（仅 Android）
-          if (Platform.isAndroid) ...[
-            Text(
-              '交互反馈',
-              style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w600,
-                color: colorScheme.onSurface,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              '文章翻页、垃圾拦截侧滑确认、已读切换等关键动作的触觉反馈',
-              style: TextStyle(
-                fontSize: 13,
-                color: colorScheme.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Card(
-              child: SwitchListTile(
-                title: const Text('触觉反馈'),
-                subtitle: const Text('开启后关键操作会轻微振动'),
-                value: _androidHapticsEnabled,
-                onChanged: (enabled) {
-                  setState(() => _androidHapticsEnabled = enabled);
-                  unawaited(AndroidHapticsService.setEnabled(enabled));
-                },
-              ),
-            ),
-            const SizedBox(height: 32),
-          ],
 
           // 阅读排版
           Text(
@@ -2287,7 +2171,9 @@ class _SettingsPageState extends State<SettingsPage> {
               const SizedBox(width: 12),
               Expanded(
                 child: OutlinedButton.icon(
-                  onPressed: _importSettingsFromClipboard,
+                  onPressed: _changingAccount
+                      ? null
+                      : _importSettingsFromClipboard,
                   icon: const Icon(Icons.download_rounded, size: 18),
                   label: const Text('从剪贴板导入'),
                 ),
@@ -2297,120 +2183,10 @@ class _SettingsPageState extends State<SettingsPage> {
 
           const SizedBox(height: 48),
 
-          // ─── LLM 参数配置 ─────────────────────
-          _LlmConfigCard(
-            title: '翻译 LLM 参数',
-            defaultConfig: LlmConfig.translateDefault,
-            loadConfig: LlmConfig.loadTranslate,
-            saveConfig: LlmConfig.saveTranslate,
-            resetConfig: LlmConfig.resetTranslate,
-          ),
-          const SizedBox(height: 16),
-          _LlmConfigCard(
-            title: '摘要 LLM 参数',
-            defaultConfig: LlmConfig.summaryDefault,
-            loadConfig: LlmConfig.loadSummary,
-            saveConfig: LlmConfig.saveSummary,
-            resetConfig: LlmConfig.resetSummary,
-            visionModelOptions: LlmConfig.supportedVisionModels,
-            loadVisionModel: LlmConfig.loadSummaryVisionModel,
-            saveVisionModel: LlmConfig.saveSummaryVisionModel,
-            onVisionModelChanged: () => setState(() {}),
-          ),
-
+          ..._modelCards(fallback: true),
           const SizedBox(height: 12),
-
-          _LlmConfigCard(
-            title: '过滤 LLM 参数',
-            defaultConfig: LlmConfig.filterDefault,
-            loadConfig: LlmConfig.loadFilter,
-            saveConfig: LlmConfig.saveFilter,
-            resetConfig: LlmConfig.resetFilter,
-            visionModelOptions: LlmConfig.supportedVisionModels,
-            loadVisionModel: LlmConfig.loadFilterVisionModel,
-            saveVisionModel: LlmConfig.saveFilterVisionModel,
-            onVisionModelChanged: () => setState(() {}),
-          ),
-
-          const SizedBox(height: 12),
-
-          _LlmConfigCard(
-            title: '关系判断 LLM 参数',
-            defaultConfig: LlmConfig.relationDefault,
-            loadConfig: LlmConfig.loadRelation,
-            saveConfig: LlmConfig.saveRelation,
-            resetConfig: LlmConfig.resetRelation,
-            concurrencyEditable: false,
-            showRelationSchedule: true,
-          ),
-
-          const SizedBox(height: 12),
-
-          // Prompt 配置
-          _PromptCard(
-            title: '摘要 AI Prompt',
-            subtitle: '自定义摘要内容与表达规则',
-            hintText: '输入摘要规则...',
-            emptyWarning: '请输入摘要规则',
-            savedMessage: '新摘要将从下次请求生效',
-            helpText: '这里只配置业务规则；程序会自动拼接文章标题和 HTML 正文。动态目标语言可保留 {targetLang}，响应结构与视觉转交由下方只读协议控制。',
-            protocolText: LlmMultimodalProtocol.summaryProtocolForDisplay(
-              visionModel: LlmConfig.loadSummaryVisionModel(),
-            ),
-            loadPrompt: () => SummaryService.getPrompt('{targetLang}'),
-            savePrompt: SummaryService.setPrompt,
-            resetPrompt: SummaryService.resetPrompt,
-          ),
-          const SizedBox(height: 12),
-          _PromptCard(
-            title: '翻译 AI Prompt',
-            subtitle: '自定义翻译规则（返回必须是特定 JSON 格式）',
-            hintText: '输入翻译规则...',
-            emptyWarning: '请保留默认的 JSON 结构指令',
-            savedMessage: '新翻译将从下次请求生效',
-            helpText: '这里配置 System Prompt。程序会自动拼接文章或分块正文作为 User Prompt；如需动态目标语言，可保留 {targetLang}。',
-            loadPrompt: () => TranslationService.getPrompt('{targetLang}'),
-            savePrompt: TranslationService.setPrompt,
-            resetPrompt: TranslationService.resetPrompt,
-          ),
-          const SizedBox(height: 12),
-          _PromptCard(
-            title: 'AI 过滤 Prompt',
-            subtitle: '自定义文章过滤规则（LLM 判定）',
-            hintText: '输入过滤规则...',
-            emptyWarning: '请保留至少一条过滤规则',
-            savedMessage: '新过滤将从下次请求生效',
-            helpText: '这里只配置过滤标准；响应结构与视觉转交由下方只读协议控制。',
-            protocolText: LlmMultimodalProtocol.filterProtocolForDisplay(
-              visionModel: LlmConfig.loadFilterVisionModel(),
-            ),
-            loadPrompt: ArticleFilterService.getPrompt,
-            savePrompt: ArticleFilterService.setPrompt,
-            resetPrompt: ArticleFilterService.resetPrompt,
-          ),
-          const SizedBox(height: 12),
-          _RelationPromptCard(),
-
+          ..._promptCards(spacing: 12),
           const SizedBox(height: 24),
-
-          if (Platform.isMacOS) ...[
-            Text(
-              '快捷键 (macOS)',
-              style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w600,
-                color: colorScheme.onSurface,
-              ),
-            ),
-            const SizedBox(height: 12),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Column(children: _buildMacShortcutItems(context)),
-              ),
-            ),
-            const SizedBox(height: 24),
-          ],
 
           // 关于
           Text(
@@ -2514,7 +2290,7 @@ class _MacSettingsSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final controls = appGlassControlPalette(context);
+    final controls = AppGlassControlPalette(context);
     return AppGlassSurface(
       borderRadius: AppGlassRadii.panel,
       padding: const EdgeInsets.all(18),
@@ -2988,155 +2764,22 @@ class _FoloAccountIdentity extends StatelessWidget {
   }
 }
 
-class _AndroidUpdateDialog extends StatefulWidget {
-  const _AndroidUpdateDialog({required this.release});
-
-  final AppUpdateRelease release;
-
-  @override
-  State<_AndroidUpdateDialog> createState() => _AndroidUpdateDialogState();
-}
-
-class _AndroidUpdateDialogState extends State<_AndroidUpdateDialog> {
-  CancelToken? _cancelToken;
-  bool _downloading = false;
-  int _received = 0;
-  int _total = 0;
-
-  double? get _progress => _total > 0 ? _received / _total : null;
-
-  Future<void> _install() async {
-    if (_downloading) return;
-    final cancelToken = CancelToken();
-    setState(() {
-      _cancelToken = cancelToken;
-      _downloading = true;
-      _received = 0;
-      _total = widget.release.asset.size;
-    });
-    try {
-      final installerOpened = await AppUpdateService.downloadAndInstallAndroid(
-        widget.release,
-        cancelToken: cancelToken,
-        onProgress: (received, total) {
-          if (!mounted) return;
-          setState(() {
-            _received = received;
-            _total = total > 0 ? total : widget.release.asset.size;
-          });
-        },
-      );
-      if (!mounted) return;
-      if (!installerOpened) {
-        AppFeedback.info('需要安装权限', '授权后返回 Fourier，再次点击“下载并安装”');
-        setState(() => _downloading = false);
-      }
-    } on DioException catch (error) {
-      if (!mounted) return;
-      if (!CancelToken.isCancel(error)) {
-        AppFeedback.error('下载失败', '无法下载安装包，请稍后重试');
-      }
-      setState(() => _downloading = false);
-    } on FormatException catch (error) {
-      if (!mounted) return;
-      AppFeedback.error('安装包不可用', error.message);
-      setState(() => _downloading = false);
-    } on PlatformException catch (error) {
-      if (!mounted) return;
-      AppFeedback.error('无法开始安装', error.message ?? '系统安装器不可用');
-      setState(() => _downloading = false);
-    }
-  }
-
-  void _cancelOrClose() {
-    _cancelToken?.cancel('user_cancelled');
-    Navigator.of(context).pop();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final release = widget.release;
-    final notes = release.notes.trim().isEmpty
-        ? '本次发布没有附加说明。'
-        : release.notes.trim();
-    final megabytes = release.asset.size / (1024 * 1024);
-
-    return PopScope(
-      canPop: !_downloading,
-      child: AlertDialog(
-        title: Text('发现新版本 v${release.version}'),
-        content: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 460, maxHeight: 420),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '当前版本 v${AppVersionService.version} · 安装包 ${megabytes.toStringAsFixed(1)} MB',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: 14),
-              Flexible(
-                child: SingleChildScrollView(
-                  child: SelectableText(
-                    notes,
-                    style: const TextStyle(height: 1.5),
-                  ),
-                ),
-              ),
-              if (_downloading) ...[
-                const SizedBox(height: 18),
-                LinearProgressIndicator(value: _progress),
-                const SizedBox(height: 6),
-                Text(
-                  _progress == null
-                      ? '正在下载…'
-                      : '正在下载 ${(_progress! * 100).round()}%',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: _cancelOrClose,
-            child: Text(_downloading ? '取消下载' : '稍后'),
-          ),
-          FilledButton.icon(
-            onPressed: _downloading ? null : _install,
-            icon: const Icon(Icons.download_rounded),
-            label: const Text('下载并安装'),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 class _SettingsConfirmDialog extends StatelessWidget {
   final String title;
   final String content;
   final String confirmLabel;
-  final VoidCallback onCancel;
-  final VoidCallback onConfirm;
 
   const _SettingsConfirmDialog({
     required this.title,
     required this.content,
     required this.confirmLabel,
-    required this.onCancel,
-    required this.onConfirm,
   });
 
   @override
   Widget build(BuildContext context) {
+    void onCancel() => Navigator.of(context).pop(false);
+    void onConfirm() => Navigator.of(context).pop(true);
+
     if (!Platform.isMacOS) {
       return AlertDialog(
         title: Text(title),
@@ -3668,7 +3311,7 @@ class _MacGlassSegmentedField<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final controls = appGlassControlPalette(context);
+    final controls = AppGlassControlPalette(context);
     final rawIndex = options.indexOf(value);
     final selectedIndex = rawIndex < 0 ? 0 : rawIndex;
     return SelectionContainer.disabled(
@@ -4037,7 +3680,7 @@ class _MacGlassSelectOptionState<T> extends State<_MacGlassSelectOption<T>> {
   @override
   Widget build(BuildContext context) {
     final cs = widget.colorScheme;
-    final controls = appGlassControlPalette(context);
+    final controls = AppGlassControlPalette(context);
     final fill = widget.selected
         ? controls.activeFill(accentAlpha: 0.05)
         : _hovered
@@ -4100,6 +3743,7 @@ class _PromptCard extends StatefulWidget {
   final void Function() resetPrompt;
 
   const _PromptCard({
+    super.key,
     required this.title,
     required this.subtitle,
     required this.hintText,
@@ -4137,11 +3781,17 @@ class _PromptCardState extends State<_PromptCard> {
       AppFeedback.warning('Prompt 不能为空', widget.emptyWarning);
       return;
     }
-    await widget.savePrompt(text);
-    if (mounted) AppFeedback.success('Prompt 已保存', widget.savedMessage);
+    if (_settingsEdits.importing) return;
+    try {
+      await _settingsEdits.track(widget.savePrompt(text));
+      if (mounted) AppFeedback.success('Prompt 已保存', widget.savedMessage);
+    } catch (_) {
+      if (mounted) AppFeedback.error('Prompt 保存失败', '请稍后重试');
+    }
   }
 
   void _reset() {
+    if (_settingsEdits.importing) return;
     widget.resetPrompt();
     _controller.text = widget.loadPrompt();
     setState(() {});
@@ -4267,25 +3917,6 @@ class _PromptCardState extends State<_PromptCard> {
   }
 }
 
-class _RelationPromptCard extends StatelessWidget {
-  const _RelationPromptCard();
-
-  @override
-  Widget build(BuildContext context) {
-    return _PromptCard(
-      title: '关系判断 Prompt',
-      subtitle: '自定义相关文章关系判断规则（返回必须是特定 JSON 格式）',
-      hintText: '输入关系判断规则...',
-      emptyWarning: '请保留默认的 JSON 结构和关系组约束',
-      savedMessage: '新关系批次将从下次请求生效',
-      helpText: '默认 Prompt 接收 articles 与 new_ids。为兼容已有规则，真正自定义的旧 Prompt 暂时仍接收 new/history；Prompt 不应依赖正文或当前已读状态。',
-      loadPrompt: ArticleRelationPromptService.getPrompt,
-      savePrompt: ArticleRelationPromptService.setPrompt,
-      resetPrompt: ArticleRelationPromptService.resetPrompt,
-    );
-  }
-}
-
 class _LockedRelationParameter extends StatelessWidget {
   const _LockedRelationParameter({required this.label, required this.value});
 
@@ -4325,7 +3956,7 @@ class _CredentialActions extends StatelessWidget {
   final bool useGlass;
   final bool testing;
   final Future<void> Function() onTest;
-  final Future<bool> Function({bool showSuccess}) onSave;
+  final Future<void> Function() onSave;
 
   const _CredentialActions({
     required this.useGlass,
@@ -4347,9 +3978,7 @@ class _CredentialActions extends StatelessWidget {
             AppGlassButton(
               label: '保存认证',
               icon: Icons.save_rounded,
-              onPressed: testing
-                  ? null
-                  : () => unawaited(onSave(showSuccess: true)),
+              onPressed: testing ? null : () => unawaited(onSave()),
               role: AppGlassButtonRole.primary,
             ),
           ]
@@ -4361,21 +3990,17 @@ class _CredentialActions extends StatelessWidget {
             ),
             const SizedBox(width: 8),
             FilledButton.icon(
-              onPressed: testing
-                  ? null
-                  : () => unawaited(onSave(showSuccess: true)),
+              onPressed: testing ? null : () => unawaited(onSave()),
               icon: const Icon(Icons.save_rounded),
               label: const Text('保存认证'),
             ),
           ];
     return Align(
       alignment: Alignment.centerRight,
-      child: Row(mainAxisSize: MainAxisSize.min, children: [...actions]),
+      child: Row(mainAxisSize: MainAxisSize.min, children: actions),
     );
   }
 }
-
-// ─── LLM 参数配置卡片 ────────────────────
 
 class _AutoSavedSettingsTextField extends StatelessWidget {
   final TextEditingController controller;
@@ -4464,9 +4089,7 @@ class _ArticleRelationFeatureToggle extends StatelessWidget {
     );
 
     if (!Platform.isMacOS) {
-      return Platform.isAndroid
-          ? MobileSettingsPanel(child: content)
-          : Card(child: content);
+      return MobileSettingsPanel(child: content);
     }
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -4495,6 +4118,7 @@ class _LlmConfigCard extends StatefulWidget {
   final VoidCallback? onVisionModelChanged;
 
   _LlmConfigCard({
+    super.key,
     required this.title,
     required this.defaultConfig,
     required this.loadConfig,
@@ -4586,6 +4210,7 @@ class _LlmConfigCardState extends State<_LlmConfigCard> {
   }
 
   Future<bool> _enqueueWrite(Future<void> Function() write) async {
+    if (_settingsEdits.importing) return false;
     final revision = ++_writeRevision;
     final operation = _writeQueue.then((_) async {
       if (revision == _writeRevision) await write();
@@ -4596,8 +4221,8 @@ class _LlmConfigCardState extends State<_LlmConfigCard> {
     );
 
     try {
-      await operation;
-      return true;
+      await _settingsEdits.track(operation);
+      return revision == _writeRevision;
     } catch (_) {
       if (mounted && revision == _writeRevision) {
         setState(() {
@@ -4613,25 +4238,29 @@ class _LlmConfigCardState extends State<_LlmConfigCard> {
   void _saveImmediately(LlmConfig config) {
     final normalized = _normalizedConfig(config);
     setState(() => _config = normalized);
-    unawaited(_enqueueWrite(() => _saveState(normalized, _visionModel)));
+    unawaited(_saveState(normalized, _visionModel));
   }
 
   Future<void> _saveState(LlmConfig config, String? visionModel) async {
-    await widget.saveConfig(config);
+    // A queued write can outlive this card when scrolling a lazy list.
+    final saveConfig = widget.saveConfig;
     final saveVisionModel = widget.saveVisionModel;
-    if (saveVisionModel != null && visionModel != null) {
-      await saveVisionModel(visionModel);
+    final previousVisionModel = widget.loadVisionModel?.call();
+    final saved = await _enqueueWrite(() async {
+      await saveConfig(config);
+      if (saveVisionModel != null && visionModel != null) {
+        await saveVisionModel(visionModel);
+      }
+    });
+    if (mounted && saved && previousVisionModel != visionModel) {
+      widget.onVisionModelChanged?.call();
     }
   }
 
   void _saveVisionModel(String model) {
     if (model == _visionModel) return;
     setState(() => _visionModel = model);
-    unawaited(
-      _enqueueWrite(() => _saveState(_config, model)).then((saved) {
-        if (saved) widget.onVisionModelChanged?.call();
-      }),
-    );
+    unawaited(_saveState(_config, model));
   }
 
   Future<void> _saveTemperature() async {
@@ -4645,7 +4274,7 @@ class _LlmConfigCardState extends State<_LlmConfigCard> {
 
     final next = _config.copyWith(temperature: temp);
     setState(() => _config = next);
-    await _enqueueWrite(() => _saveState(next, _visionModel));
+    await _saveState(next, _visionModel);
   }
 
   Future<void> _saveConcurrency() async {
@@ -4659,7 +4288,7 @@ class _LlmConfigCardState extends State<_LlmConfigCard> {
 
     final next = _config.copyWith(concurrency: concurrency);
     setState(() => _config = next);
-    await _enqueueWrite(() => _saveState(next, _visionModel));
+    await _saveState(next, _visionModel);
   }
 
   Future<void> _reset() async {

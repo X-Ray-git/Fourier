@@ -71,11 +71,6 @@ float sdfRRectAsym(in vec2 p, in vec2 b, in float rTop, in float rBottom) {
     return mix(dT, dB, t);
 }
 
-float sdfRect(vec2 p, vec2 b) {
-    vec2 d = abs(p) - b;
-    return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0);
-}
-
 // NOTE: sdfSquircle removed — byte-for-byte identical to sdfRRect.
 // Both squircle/superellipse and rounded-rect route through sdfRRect.
 

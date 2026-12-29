@@ -121,7 +121,6 @@ void main() {
       metadataInitialized = true;
     }
     ArticleImageCacheService.setEnabledForTesting(false);
-    Request();
     Request.dio.interceptors.clear();
     Request.dio.httpClientAdapter = _SuccessAdapter();
     Get.testMode = true;

@@ -49,9 +49,6 @@ abstract final class AnalysisEventLedger {
     required String type,
     ArticleModel? article,
     String? entryId,
-    String? feedId,
-    String? feedTitle,
-    String? title,
     Map<String, Object?>? data,
   }) {
     final box = GStorage.analysisEvents;
@@ -64,9 +61,6 @@ abstract final class AnalysisEventLedger {
       'pid': pid,
       ..._articleFieldsOrEmpty(article),
       'articleId': ?entryId,
-      'feedId': ?feedId,
-      'feedTitle': ?feedTitle,
-      'title': ?title,
       if (data != null && data.isNotEmpty) 'data': data,
     };
     unawaited(box.put(_keyFor(seq), event));
@@ -109,7 +103,6 @@ abstract final class AnalysisEventLedger {
 
   /// 标为已读 / 恢复未读。
   static void recordReadStateChange({
-    required String entryId,
     required bool isRead,
     required ArticleModel before,
     required ReadStateChangeSource source,

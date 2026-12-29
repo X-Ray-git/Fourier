@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:get/get.dart';
 
@@ -9,10 +8,13 @@ import '../utils/article_content_utils.dart';
 import '../utils/html_entity_utils.dart';
 import '../utils/storage.dart';
 import 'subscription_catalog_service.dart';
+import 'llm_article_records.dart';
+import 'llm_client.dart';
 import 'llm_config.dart';
 import 'llm_failure_policy.dart';
 import 'llm_usage_ledger.dart';
-import 'account_session_guard.dart';
+import 'llm_operation.dart';
+import 'translation_chunks.dart';
 
 enum TranslationStatus { idle, pending, done, error }
 
@@ -78,25 +80,13 @@ class TranslationRecord {
 }
 
 abstract final class TranslationService {
-  static const String _apiBase = 'https://api.deepseek.com';
-  static const Duration _timeout = Duration(seconds: 300);
+  static final _client = LlmClient();
 
-  static final Dio _dio = Dio(
-    BaseOptions(
-      baseUrl: _apiBase,
-      connectTimeout: _timeout,
-      receiveTimeout: _timeout,
-      sendTimeout: _timeout,
-    ),
-  );
-
-  // Reading a value from an RxMap subscribes the caller to the whole map.
-  // Keep records plain and expose per-entry versions so an unrelated
-  // translation cannot rebuild every article card.
-  static final Map<String, TranslationRecord> _records = {};
-  static final recordsVersion = 0.obs;
-  static final Map<String, RxInt> _recordVersions = {};
-  static final Map<String, Future<TranslationRecord>> _inFlight = {};
+  static final _records =
+      LlmArticleRecords<TranslationRecord, TranslationStatus>(
+        (record) => record.status,
+      );
+  static final recordsVersion = _records.recordsVersion;
   static bool _hydrated = false;
   static String? _apiKey;
 
@@ -140,7 +130,7 @@ abstract final class TranslationService {
     if (_hydrated) return;
     final box = GStorage.translations;
     var staleCount = 0;
-    for (final key in box.keys.cast<String>()) {
+    for (final key in box.keys.cast<String>().toList()) {
       final value = box.get(key);
       if (value is Map) {
         final record = TranslationRecord.fromJson(
@@ -150,15 +140,21 @@ abstract final class TranslationService {
         if (record.status == TranslationStatus.pending) {
           staleCount++;
           box.delete(key); // 从磁盘移除旧版残留，后续 pending 不再落盘
-          _records[key] = record.copyWith(status: TranslationStatus.idle);
+          _records.hydrate(
+            key,
+            record.copyWith(status: TranslationStatus.idle),
+          );
         } else {
-          _records[key] = record;
+          _records.hydrate(key, record);
         }
       } else if (value is String && value.isNotEmpty) {
-        _records[key] = TranslationRecord(
-          status: TranslationStatus.done,
-          translatedContent: _cleanTranslatedContent(value),
-          updatedAt: DateTime.now().millisecondsSinceEpoch,
+        _records.hydrate(
+          key,
+          TranslationRecord(
+            status: TranslationStatus.done,
+            translatedContent: _cleanTranslatedContent(value),
+            updatedAt: DateTime.now().millisecondsSinceEpoch,
+          ),
         );
       }
     }
@@ -168,15 +164,9 @@ abstract final class TranslationService {
     _hydrated = true;
   }
 
-  /// Reactive version for exactly one article's translation record.
-  static RxInt versionFor(String entryId) {
-    return _recordVersions.putIfAbsent(entryId, () => 0.obs);
-  }
-
-  static void _notifyRecordChanged(String entryId) {
-    versionFor(entryId).value++;
-    recordsVersion.value++;
-  }
+  static RxInt versionFor(String entryId) => _records.versionFor(entryId);
+  static void releasePending(String entryId) =>
+      _records.releasePending(entryId);
 
   static TranslationRecord? recordOf(String entryId) {
     try {
@@ -199,34 +189,27 @@ abstract final class TranslationService {
 
   static int countByStatus(TranslationStatus status) {
     ensureHydrated();
-    recordsVersion.value;
-    return _records.values.where((record) => record.status == status).length;
+    return _records.countByStatus(status);
   }
 
   static Map<String, TranslationRecord> recordsByStatus(
     TranslationStatus status,
   ) {
     ensureHydrated();
-    recordsVersion.value;
-    return Map.unmodifiable(
-      Map.fromEntries(
-        _records.entries.where((entry) => entry.value.status == status),
-      ),
-    );
+    return _records.recordsByStatus(status);
   }
 
   /// 标记为 pending（自动翻译入队时用，让卡片立即显示翻译中）
   static void markPending(String entryId) {
     ensureHydrated();
-    if (_records.containsKey(entryId) && _records[entryId]!.isTranslated) {
-      return; // 已翻译的不覆盖
-    }
-    _records[entryId] = TranslationRecord(
-      status: TranslationStatus.pending,
-      updatedAt: DateTime.now().millisecondsSinceEpoch,
+    if (_records[entryId]?.isTranslated == true) return;
+    _records.markPending(
+      entryId,
+      TranslationRecord(
+        status: TranslationStatus.pending,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      ),
     );
-    _notifyRecordChanged(entryId);
-    // pending 不落盘 — 瞬态，重启后无需恢复
   }
 
   static String displayTitleFor(ArticleModel article) {
@@ -248,65 +231,53 @@ abstract final class TranslationService {
     String targetLang = '简体中文',
     String? overrideContent,
     bool automatic = false,
+    LlmOperation? operation,
   }) {
     ensureHydrated();
-    final existing = _inFlight[article.entryId];
-    if (existing != null) return existing;
-
-    final accountRevision = AccountSessionGuard.revision;
-    final future = _translateArticleInternal(
-      article,
-      targetLang,
-      overrideContent,
-      accountRevision,
-      automatic,
+    final task = operation ?? LlmOperation();
+    return _records.runOnce(
+      article.entryId,
+      task,
+      () => _translateArticleInternal(
+        article,
+        targetLang,
+        overrideContent,
+        task,
+        automatic,
+      ),
     );
-    _inFlight[article.entryId] = future;
-    void clearInFlight() {
-      if (identical(_inFlight[article.entryId], future)) {
-        _inFlight.remove(article.entryId);
-      }
-    }
-
-    future.then<void>(
-      (_) => clearInFlight(),
-      onError: (Object _, StackTrace _) => clearInFlight(),
-    );
-    return future;
   }
 
   static Future<TranslationRecord> _translateArticleInternal(
     ArticleModel article,
     String targetLang,
     String? overrideContent,
-    int accountRevision,
+    LlmOperation operation,
     bool automatic,
   ) async {
+    operation.ensureCurrent();
     if (!automatic) {
       await LlmAutoRetryBlockService.clear(
         LlmTaskType.translation,
         article.entryId,
       );
+      operation.ensureCurrent();
     }
-    final apiKey = getApiKey();
+    final apiKey = getApiKey()?.trim();
     if (apiKey == null || apiKey.isEmpty) {
       throw StateError('DeepSeek API key not configured');
     }
 
     final previous = recordOf(article.entryId);
-    // pending 只写内存，不落盘
-    _records[article.entryId] =
-        (previous ??
-                TranslationRecord(
-                  status: TranslationStatus.idle,
-                  updatedAt: DateTime.now().millisecondsSinceEpoch,
-                ))
-            .copyWith(
-              status: TranslationStatus.pending,
-              errorMessage: null,
-              updatedAt: DateTime.now().millisecondsSinceEpoch,
-            );
-    _notifyRecordChanged(article.entryId);
+    _records.markPending(
+      article.entryId,
+      TranslationRecord(
+        status: TranslationStatus.pending,
+        translatedTitle: previous?.translatedTitle,
+        translatedContent: previous?.translatedContent,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
 
     final htmlContent = ArticleContentUtils.normalizeHtmlForEntry(
       article.entryId,
@@ -318,13 +289,14 @@ abstract final class TranslationService {
     );
     // 正文过大时分块翻译，避免 LLM 输出畸形 JSON
     const chunkThreshold = 35 * 1024;
-    if (htmlContent.length > chunkThreshold) {
+    if (utf8.encode(htmlContent).length > chunkThreshold) {
       return _translateInChunks(
         article,
         targetLang,
         htmlContent,
         previous,
-        accountRevision,
+        operation,
+        apiKey,
       );
     }
     if (htmlContent.isEmpty) {
@@ -333,11 +305,7 @@ abstract final class TranslationService {
         errorMessage: '文章内容为空，无法翻译',
         updatedAt: DateTime.now().millisecondsSinceEpoch,
       );
-      await _writeRecord(
-        article.entryId,
-        record,
-        accountRevision: accountRevision,
-      );
+      await _writeRecord(article.entryId, record, operation: operation);
       return record;
     }
 
@@ -351,6 +319,7 @@ abstract final class TranslationService {
     final totalAttempts = maxRetries > 0 ? maxRetries + 1 : 1;
 
     for (int attempt = 1; attempt <= totalAttempts; attempt++) {
+      operation.ensureCurrent();
       final llmConfig = LlmConfig.loadTranslate();
       final trace = LlmRequestTrace(
         task: LlmTaskType.translation,
@@ -360,35 +329,17 @@ abstract final class TranslationService {
         attempt: attempt,
       );
       try {
-        final requestBody = <String, dynamic>{
-          'messages': [
+        final data = await _client.send(
+          trace: trace,
+          apiKey: apiKey,
+          messages: [
             {'role': 'system', 'content': systemPrompt},
             {'role': 'user', 'content': userContent},
           ],
-          'response_format': {'type': 'json_object'},
-          'stream': false,
-          ...llmConfig.toRequestBody(),
-        };
-
-        final response = await _dio.post(
-          '/chat/completions',
-          data: requestBody,
-          options: Options(
-            headers: {
-              'Authorization': 'Bearer $apiKey',
-              'Content-Type': 'application/json',
-            },
-          ),
         );
-        await trace.recordResponse(
-          response.data,
-          httpStatus: response.statusCode,
-        );
-        if (!AccountSessionGuard.isCurrent(accountRevision)) {
-          throw const _StaleAccountOperation();
-        }
+        operation.ensureCurrent();
 
-        final content = _extractMessageContent(response.data);
+        final content = _extractMessageContent(data);
         if (content == null || content.trim().isEmpty) {
           throw StateError('DeepSeek returned an empty translation result');
         }
@@ -416,17 +367,12 @@ abstract final class TranslationService {
           translatedContent: _cleanTranslatedContent(translatedHtml),
           updatedAt: DateTime.now().millisecondsSinceEpoch,
         );
-        await _writeRecord(
-          article.entryId,
-          record,
-          accountRevision: accountRevision,
-        );
+        await _writeRecord(article.entryId, record, operation: operation);
         await trace.complete();
         return record;
       } catch (e) {
         await trace.fail(e);
-        if (e is _StaleAccountOperation ||
-            !AccountSessionGuard.isCurrent(accountRevision)) {
+        if (!operation.isCurrent) {
           rethrow;
         }
         final failure = LlmFailurePolicy.classify(e);
@@ -445,19 +391,11 @@ abstract final class TranslationService {
           continue;
         }
 
-        final errorMessage = LlmFailurePolicy.displayMessage(e);
-
-        await _restoreAfterFailure(
+        return _restoreAfterFailure(
           article.entryId,
           previous,
-          errorMessage,
-          accountRevision,
-          terminal: failure != null,
-        );
-        return TranslationRecord(
-          status: TranslationStatus.error,
-          errorMessage: errorMessage,
-          updatedAt: DateTime.now().millisecondsSinceEpoch,
+          LlmFailurePolicy.displayMessage(e),
+          operation,
         );
       }
     }
@@ -471,22 +409,31 @@ abstract final class TranslationService {
 
   // ─── 分块翻译 ──────────────────────────────────
 
-  static const int _chunkSize = 12 * 1024; // 每块 ≤12KB
-
-  /// 分块翻译大文章：按段落边界切成小块，并行请求 LLM，拼接结果
   static Future<TranslationRecord> _translateInChunks(
     ArticleModel article,
     String targetLang,
     String htmlContent,
     TranslationRecord? previous,
-    int accountRevision,
+    LlmOperation operation,
+    String apiKey,
   ) async {
-    final apiKey = getApiKey()!;
-    final chunks = _splitHtmlIntoChunks(htmlContent);
+    final chunks = TranslationChunks(htmlContent);
+    if (chunks.requests.isEmpty && article.title.trim().isEmpty) {
+      return _restoreAfterFailure(
+        article.entryId,
+        previous,
+        '文章没有可翻译的标题或正文',
+        operation,
+      );
+    }
     final maxRetries =
         GStorage.setting.get('auto_retry_max_count', defaultValue: 3) as int;
     final totalAttempts = maxRetries > 0 ? maxRetries + 1 : 1;
-    debugPrint('[Translation] 🧩 ${article.entryId}: 切分为 ${chunks.length} 块');
+    debugPrint(
+      chunks.requests.isEmpty
+          ? '[Translation] ${article.entryId}: 仅翻译标题'
+          : '[Translation] 🧩 ${article.entryId}: 切分为 ${chunks.requests.length} 块',
+    );
 
     final llmConfig = LlmConfig.loadTranslate();
     final result = await _translateChunkBatch(
@@ -496,17 +443,11 @@ abstract final class TranslationService {
       apiKey: apiKey,
       llmConfig: llmConfig,
       totalAttempts: totalAttempts,
-      accountRevision: accountRevision,
+      operation: operation,
     );
-    if (!AccountSessionGuard.isCurrent(accountRevision)) {
-      throw const _StaleAccountOperation();
-    }
+    operation.ensureCurrent();
     if (result.record != null) {
-      await _writeRecord(
-        article.entryId,
-        result.record!,
-        accountRevision: accountRevision,
-      );
+      await _writeRecord(article.entryId, result.record!, operation: operation);
       return result.record!;
     }
 
@@ -526,37 +467,36 @@ abstract final class TranslationService {
         (result.failureSummary == null
             ? '分块翻译失败，已重试${totalAttempts - 1}次'
             : '分块翻译失败，已重试${totalAttempts - 1}次；最后一次失败：${result.failureSummary}');
-    await _restoreAfterFailure(
+    return _restoreAfterFailure(
       article.entryId,
       previous,
       errorMessage,
-      accountRevision,
-      terminal: failure != null,
-    );
-    return TranslationRecord(
-      status: TranslationStatus.error,
-      errorMessage: errorMessage,
-      updatedAt: DateTime.now().millisecondsSinceEpoch,
+      operation,
     );
   }
 
   static Future<_ChunkBatchResult> _translateChunkBatch({
     required ArticleModel article,
     required String targetLang,
-    required List<String> chunks,
+    required TranslationChunks chunks,
     required String apiKey,
     required LlmConfig llmConfig,
     required int totalAttempts,
-    required int accountRevision,
+    required LlmOperation operation,
   }) async {
     final results = <_ChunkResult>[];
-    for (var i = 0; i < chunks.length; i++) {
+    // 超长图片等元素完整保留在本地，若正文没有可发送的块，仍需翻译标题。
+    final inputs = chunks.requests.isEmpty
+        ? const <String?>[null]
+        : chunks.requests;
+    for (var i = 0; i < inputs.length; i++) {
       _ChunkResult? lastFailure;
       for (var attempt = 1; attempt <= totalAttempts; attempt++) {
+        operation.ensureCurrent();
         final result = await _translateOneChunk(
           i: i,
-          total: chunks.length,
-          chunkHtml: chunks[i],
+          total: inputs.length,
+          chunkHtml: inputs[i],
           articleId: article.entryId,
           articleTitle: article.title,
           apiKey: apiKey,
@@ -564,9 +504,7 @@ abstract final class TranslationService {
           llmConfig: llmConfig,
           attempt: attempt,
         );
-        if (!AccountSessionGuard.isCurrent(accountRevision)) {
-          throw const _StaleAccountOperation();
-        }
+        operation.ensureCurrent();
         if (result.error == null) {
           results.add(result);
           lastFailure = null;
@@ -575,7 +513,7 @@ abstract final class TranslationService {
 
         lastFailure = result;
         debugPrint(
-          '[Translation] 🧩 第 ${i + 1}/${chunks.length} 块'
+          '[Translation] 🧩 第 ${i + 1}/${inputs.length} 块'
           '第 $attempt 次失败：${result.error}',
         );
         if (result.failureCause != null &&
@@ -588,29 +526,22 @@ abstract final class TranslationService {
       }
       if (lastFailure != null) {
         return _ChunkBatchResult.failure(
-          _formatChunkFailures([lastFailure], chunks.length),
+          '第 ${i + 1}/${inputs.length} 块 ${lastFailure.error}',
           failureCause: lastFailure.failureCause,
         );
       }
     }
 
-    final parts = <String>[];
-    final titleParts = <String>[];
-    for (final r in results) {
-      parts.add(r.html!);
-      if (r.title != null) titleParts.add(r.title!);
-    }
-
-    final translatedTitle = titleParts.isEmpty
-        ? null
-        : titleParts.join(' ').trim();
+    final translatedTitle = results.firstOrNull?.title?.trim();
     return _ChunkBatchResult.success(
       TranslationRecord(
         status: TranslationStatus.done,
         translatedTitle: (translatedTitle?.isNotEmpty == true)
             ? translatedTitle
             : null,
-        translatedContent: _cleanTranslatedContent(parts.join('')),
+        translatedContent: chunks.assemble(
+          results.map((r) => r.html).whereType<String>().toList(),
+        ),
         updatedAt: DateTime.now().millisecondsSinceEpoch,
       ),
     );
@@ -619,7 +550,7 @@ abstract final class TranslationService {
   static Future<_ChunkResult> _translateOneChunk({
     required int i,
     required int total,
-    required String chunkHtml,
+    required String? chunkHtml,
     required String articleId,
     required String articleTitle,
     required String apiKey,
@@ -629,7 +560,9 @@ abstract final class TranslationService {
   }) async {
     final isFirst = i == 0;
     final systemPrompt = getPrompt(targetLang);
-    final userContent = isFirst
+    final userContent = chunkHtml == null
+        ? '只翻译标题。JSON 结构必须是：{"translated_title":"..."}\n\n标题：\n$articleTitle'
+        : isFirst
         ? '这是文章的第 1/$total 段。\n'
               'JSON 结构必须是：{"translated_title":"...","translated_html":"..."}\n\n'
               '标题：\n$articleTitle\n\nHTML：\n<html>$chunkHtml</html>'
@@ -648,32 +581,16 @@ abstract final class TranslationService {
     );
 
     try {
-      // 每个并发请求用独立 header，避免共享 Dio 实例的状态竞争
-      final options = Options(
-        headers: {
-          'Authorization': 'Bearer $apiKey',
-          'Content-Type': 'application/json',
-        },
-      );
-      final response = await _dio.post(
-        '/chat/completions',
-        data: {
-          'messages': [
-            {'role': 'system', 'content': systemPrompt},
-            {'role': 'user', 'content': userContent},
-          ],
-          'response_format': {'type': 'json_object'},
-          'stream': false,
-          ...llmConfig.toRequestBody(),
-        },
-        options: options,
-      );
-      await trace.recordResponse(
-        response.data,
-        httpStatus: response.statusCode,
+      final data = await _client.send(
+        trace: trace,
+        apiKey: apiKey,
+        messages: [
+          {'role': 'system', 'content': systemPrompt},
+          {'role': 'user', 'content': userContent},
+        ],
       );
 
-      final content = _extractMessageContent(response.data);
+      final content = _extractMessageContent(data);
       if (content == null || content.trim().isEmpty) {
         throw StateError('空响应');
       }
@@ -682,7 +599,7 @@ abstract final class TranslationService {
       try {
         parsed = _decodeJsonObject(content);
       } on FormatException catch (e) {
-        final finishReason = _extractFinishReason(response.data);
+        final finishReason = _extractFinishReason(data);
         final reason = finishReason == 'length'
             ? '响应被截断'
             : 'JSON 解析失败：${_compactFormatException(e)}';
@@ -694,12 +611,18 @@ abstract final class TranslationService {
               (parsed['translated_title'] ?? '').toString().trim(),
             )
           : null;
-      final html = (parsed['translated_html'] ?? '').toString().trim();
-      if (html.isEmpty) {
-        throw StateError('缺少 translated_html');
+      String? html;
+      if (chunkHtml == null) {
+        if (title == null || title.trim().isEmpty) {
+          throw StateError('缺少 translated_title');
+        }
+      } else {
+        html = _cleanTranslatedContent(
+          (parsed['translated_html'] ?? '').toString(),
+        );
+        if (html.isEmpty) throw StateError('缺少 translated_html');
       }
       final result = _ChunkResult(
-        i,
         title: (title?.isNotEmpty == true) ? title : null,
         html: html,
       );
@@ -707,93 +630,42 @@ abstract final class TranslationService {
       return result;
     } catch (e) {
       await trace.fail(e);
-      return _ChunkResult(i, error: e.toString(), failureCause: e);
+      return _ChunkResult(error: e.toString(), failureCause: e);
     }
   }
-
-  /// 按段落边界切割 HTML，每块 ≤ _chunkSize
-  static List<String> _splitHtmlIntoChunks(String html) {
-    final chunks = <String>[];
-    final buf = StringBuffer();
-    var i = 0;
-
-    while (i < html.length) {
-      // 找下一个段落起始标签 <p>, <h1>-<h6>, <li>, <blockquote>, <div
-      final nextBlock = _findNextBlockTag(html, i + 1);
-      final segmentEnd = nextBlock > i ? nextBlock : html.length;
-      final segment = html.substring(i, segmentEnd);
-
-      if (buf.length + segment.length > _chunkSize && buf.isNotEmpty) {
-        chunks.add(buf.toString());
-        buf.clear();
-      }
-      buf.write(segment);
-      i = segmentEnd;
-    }
-
-    if (buf.isNotEmpty) chunks.add(buf.toString());
-    return chunks;
-  }
-
-  static final _blockTagRe = RegExp(
-    r'<(p|h[1-6]|li|blockquote|div|ul|ol|table)\b[^>]*>',
-  );
-
-  static int _findNextBlockTag(String html, int from) {
-    // 匹配 from 之后下一个块级标签的起始位置
-    final idx = html.indexOf(_blockTagRe, from);
-    return idx;
-  }
-
-  // ─── JSON 解析辅助 ───────────────────────────
 
   static Future<void> deleteTranslation(String entryId) async {
     ensureHydrated();
     _records.remove(entryId);
     await GStorage.translations.delete(entryId);
-    _notifyRecordChanged(entryId);
+    _records.notifyChanged(entryId);
   }
 
   static void resetForAccountChange() {
-    final affectedIds = <String>{..._records.keys, ..._recordVersions.keys};
-    _records.clear();
-    _inFlight.clear();
     _hydrated = false;
-    recordsVersion.value++;
-    for (final entryId in affectedIds) {
-      versionFor(entryId).value++;
-    }
+    _records.reset();
   }
 
-  static Future<void> _restoreAfterFailure(
+  static Future<TranslationRecord> _restoreAfterFailure(
     String entryId,
     TranslationRecord? previous,
     String errorMessage,
-    int accountRevision, {
-    bool terminal = false,
-  }) async {
-    if (previous != null) {
-      await _writeRecord(
-        entryId,
-        previous.copyWith(
-          status: previous.isTranslated
-              ? TranslationStatus.done
-              : terminal
-              ? TranslationStatus.error
-              : TranslationStatus.idle,
-          errorMessage: errorMessage,
-          updatedAt: DateTime.now().millisecondsSinceEpoch,
-        ),
-        accountRevision: accountRevision,
-      );
-    } else {
-      final record = TranslationRecord(
-        status: TranslationStatus.error,
-        errorMessage: errorMessage,
-        updatedAt: DateTime.now().millisecondsSinceEpoch,
-      );
-      await _writeRecord(entryId, record, accountRevision: accountRevision);
-    }
+    LlmOperation operation,
+  ) async {
+    final failure = TranslationRecord(
+      status: TranslationStatus.error,
+      errorMessage: errorMessage,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+    // 重译失败仍可阅读已有译文。其他状态一律写 error，便于任务中心重试。
+    final stored = previous != null && previous.isTranslated
+        ? previous.copyWith(
+            errorMessage: errorMessage,
+            updatedAt: failure.updatedAt,
+          )
+        : failure;
+    await _writeRecord(entryId, stored, operation: operation);
+    return failure;
   }
 
   /// 完成态与错误态必须等待持久化成功后再对外报告，避免完成后立即
@@ -801,48 +673,27 @@ abstract final class TranslationService {
   static Future<void> _writeRecord(
     String entryId,
     TranslationRecord record, {
-    int? accountRevision,
+    required LlmOperation operation,
   }) async {
-    if (accountRevision != null &&
-        !AccountSessionGuard.isCurrent(accountRevision)) {
+    if (!operation.isCurrent) {
       return;
     }
     ensureHydrated();
-    _records[entryId] = record;
     await GStorage.translations.put(entryId, record.toJson());
-    _notifyRecordChanged(entryId);
+    operation.ensureCurrent();
+    _records.set(entryId, record);
   }
 
   static String _cleanTranslatedContent(String raw) {
-    var content = raw.trim();
-    if (content.startsWith('```')) {
-      content = content.replaceFirst(RegExp(r'^```[a-zA-Z0-9]*\s*'), '');
-      content = content.replaceFirst(RegExp(r'\s*```$'), '');
-    }
+    var content = stripLlmFence(raw, anyLanguage: true);
     if (content.startsWith('<html>') && content.endsWith('</html>')) {
       content = content.substring(6, content.length - 7).trim();
     }
     return content;
   }
 
-  static String _normalizeJsonPayload(String raw) {
-    var content = raw.trim();
-    // 去掉 markdown 代码块包裹
-    if (content.startsWith('```')) {
-      content = content.replaceFirst(RegExp(r'^```[a-zA-Z0-9]*\s*'), '');
-      content = content.replaceFirst(RegExp(r'\s*```$'), '');
-    }
-    // 去掉首尾非 JSON 文本（模型有时在 JSON 前后附加说明文字）
-    final firstBrace = content.indexOf('{');
-    final lastBrace = content.lastIndexOf('}');
-    if (firstBrace >= 0 && lastBrace > firstBrace) {
-      content = content.substring(firstBrace, lastBrace + 1);
-    }
-    return content;
-  }
-
   static Map<String, dynamic> _decodeJsonObject(String raw) {
-    final normalized = _normalizeJsonPayload(raw);
+    final normalized = normalizeLlmJson(raw, anyLanguage: true);
     try {
       return jsonDecode(normalized) as Map<String, dynamic>;
     } on FormatException {
@@ -921,13 +772,6 @@ abstract final class TranslationService {
     return Future.delayed(const Duration(seconds: 1));
   }
 
-  static String _formatChunkFailures(List<_ChunkResult> failed, int total) {
-    return failed
-        .take(3)
-        .map((r) => '第 ${r.index + 1}/$total 块 ${r.error ?? '失败'}')
-        .join('；');
-  }
-
   static String? _extractMessageContent(dynamic data) {
     final choices = data is Map<String, dynamic> ? data['choices'] : null;
     if (choices is List && choices.isNotEmpty) {
@@ -956,10 +800,6 @@ abstract final class TranslationService {
     }
     return null;
   }
-}
-
-class _StaleAccountOperation implements Exception {
-  const _StaleAccountOperation();
 }
 
 // ─── 分块翻译结果 ─────────────────────────────
@@ -991,16 +831,9 @@ final class _ChunkBatchResult {
 }
 
 final class _ChunkResult {
-  final int index;
   final String? title;
   final String? html;
   final String? error;
   final Object? failureCause;
-  _ChunkResult(
-    this.index, {
-    this.title,
-    this.html,
-    this.error,
-    this.failureCause,
-  });
+  _ChunkResult({this.title, this.html, this.error, this.failureCause});
 }

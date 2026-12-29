@@ -23,7 +23,6 @@ class SubscriptionCatalogSyncResult {
   });
 
   bool get anySucceeded => subscriptionsSucceeded || inboxesSucceeded;
-  bool get allFailed => !subscriptionsSucceeded && !inboxesSucceeded;
 }
 
 /// Shared authoritative catalog for the timeline feed map and source sidebar.

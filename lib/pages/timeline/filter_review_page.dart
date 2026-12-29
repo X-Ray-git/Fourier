@@ -10,7 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
 import '../../models/article.dart';
-import '../../router/app_pages.dart';
+import '../widgets/article_navigation.dart';
 import '../../services/auto_filter_worker.dart';
 import '../../services/article_relation_service.dart';
 import '../../services/article_relation_worker.dart';
@@ -23,7 +23,6 @@ import '../../services/mac_article_shortcut_service.dart';
 import '../../services/summary_service.dart';
 import '../../services/translation_service.dart';
 import '../../services/undo_service.dart';
-import '../../utils/storage.dart';
 import '../article/article_page.dart';
 import '../main/main_controller.dart';
 import '../timeline/timeline_controller.dart';
@@ -195,10 +194,7 @@ class _FilterReviewPageState extends State<FilterReviewPage> {
             _isActiveMacReviewPage &&
             (ModalRoute.of(context)?.isCurrent ?? true),
         hasSelection: () => _selectedArticle.value != null,
-        selectBoundary: (direction) {
-          final selected = _listCoordinator.selectRelative(direction);
-          return selected;
-        },
+        selectBoundary: _listCoordinator.selectRelative,
       );
       UndoService.registerRedoPreparation(
         this,
@@ -327,14 +323,17 @@ class _FilterReviewPageState extends State<FilterReviewPage> {
       _reloadAfterPendingReviewAction = true;
       return;
     }
-    final all = LocalArticleDbService.readAllArticles()
-        .where(
-          (a) =>
-              a.isRejectedByAi &&
-              !a.isRead &&
-              !_trackpadDismissedIds.contains(a.entryId),
-        )
-        .toList();
+    final all =
+        LocalArticleDbService.mergeReadOverrides(
+              LocalArticleDbService.readAllArticles(),
+            )
+            .where(
+              (a) =>
+                  a.isRejectedByAi &&
+                  !a.isRead &&
+                  !_trackpadDismissedIds.contains(a.entryId),
+            )
+            .toList();
     all.sort(_compareReviewArticles);
     _articles.value = all;
     _pruneInvalidSelection();
@@ -352,20 +351,10 @@ class _FilterReviewPageState extends State<FilterReviewPage> {
       _ReviewAnimProbe.log(entryId, 'state-sync.deferred');
       return;
     }
-    final raw = GStorage.articleDb.get(entryId);
+    final article = LocalArticleDbService.readArticle(entryId);
     final index = _articles.indexWhere((a) => a.entryId == entryId);
 
-    if (raw is! Map) {
-      if (index >= 0) {
-        _articles.removeAt(index);
-      }
-      _pruneInvalidSelection();
-      return;
-    }
-
-    final article = ArticleModel.fromCache(Map<String, dynamic>.from(raw));
-    final shouldShow = article.isRejectedByAi && !article.isRead;
-    if (!shouldShow) {
+    if (article == null || !article.isRejectedByAi || article.isRead) {
       if (index >= 0) {
         _articles.removeAt(index);
       }
@@ -400,22 +389,7 @@ class _FilterReviewPageState extends State<FilterReviewPage> {
   }
 
   void _pruneInvalidSelection() {
-    if (Platform.isMacOS) {
-      _listCoordinator.reconcileSelection();
-      return;
-    }
-    final selected = _selectedArticle.value;
-    if (selected == null) return;
-    if (_articles.any((a) => a.entryId == selected.entryId)) return;
-    _selectedArticle.value = _articles.isEmpty ? null : _articles.first;
-  }
-
-  ArticleModel? _nextArticleAfterRemoving(String entryId) {
-    final index = _articles.indexWhere((a) => a.entryId == entryId);
-    if (index < 0 || _articles.length <= 1) return null;
-
-    final nextIndex = index < _articles.length - 1 ? index + 1 : index - 1;
-    return _articles[nextIndex];
+    if (Platform.isMacOS) _listCoordinator.reconcileSelection();
   }
 
   void _removeReviewedArticle(String entryId) {
@@ -449,25 +423,6 @@ class _FilterReviewPageState extends State<FilterReviewPage> {
     });
   }
 
-  void _selectReviewedSuccessor(ArticleModel? nextArticle) {
-    if (nextArticle == null) {
-      _selectedArticle.value = null;
-      return;
-    }
-
-    ArticleModel selected = nextArticle;
-    for (final article in _articles) {
-      if (article.entryId == nextArticle.entryId) {
-        selected = article;
-        break;
-      }
-    }
-
-    _selectedArticle.value = selected;
-    _scrollToArticle(selected.entryId);
-    _refreshPointerAnnotationsAfterReviewChange();
-  }
-
   void _refreshPointerAnnotationsAfterReviewChange() {
     if (!Platform.isMacOS) return;
 
@@ -491,10 +446,6 @@ class _FilterReviewPageState extends State<FilterReviewPage> {
     });
   }
 
-  void _selectRelativeArticle(int delta) {
-    _listCoordinator.selectRelative(delta);
-  }
-
   void _openArticleSource(ArticleSourceOpenRequest request) {
     final feedId = request.article.feedId.trim();
     if (feedId.isEmpty || !Get.isRegistered<MainController>()) return;
@@ -508,10 +459,6 @@ class _FilterReviewPageState extends State<FilterReviewPage> {
     timelineController.setTimelineScope(feedId: feedId);
     timelineController.selectedArticle.value = null;
     mainController.selectIndex(0);
-  }
-
-  void _scrollToArticle(String entryId) {
-    _scrollToArticleWhenReady(entryId);
   }
 
   void _scrollToArticleWhenReady(String entryId, {int attempt = 0}) {
@@ -573,7 +520,7 @@ class _FilterReviewPageState extends State<FilterReviewPage> {
 
       final article = _articles[index];
       _selectedArticle.value = article;
-      _scrollToArticle(article.entryId);
+      _scrollToArticleWhenReady(article.entryId);
     });
   }
 
@@ -581,63 +528,55 @@ class _FilterReviewPageState extends State<FilterReviewPage> {
     ArticleModel article, {
     bool removalAlreadyStaged = false,
     String source = 'unknown',
-  }) {
-    _ReviewAnimProbe.begin(
-      article.entryId,
-      source: source,
-      event: 'action.keep',
-      fields: {
-        'selected': _selectedArticle.value?.entryId == article.entryId,
-        'index': _articles.indexWhere((a) => a.entryId == article.entryId),
-        'count': _articles.length,
-        'preStaged': removalAlreadyStaged,
-      },
-    );
-    if (Platform.isMacOS && !removalAlreadyStaged) {
-      final accepted = _listCoordinator.beginRemoval(article.entryId);
-      _ReviewAnimProbe.log(article.entryId, 'coordinator.begin', {
-        'accepted': accepted,
-      });
-      if (!accepted) {
-        _ReviewAnimProbe.finish(article.entryId);
-        return;
-      }
-    } else if (Platform.isMacOS) {
-      _ReviewAnimProbe.log(article.entryId, 'coordinator.pre-staged');
-    }
-    if (Platform.isMacOS) {
-      _pendingReviewActionIds.add(article.entryId);
-    }
-    final bool shouldAdvance =
-        _selectedArticle.value?.entryId == article.entryId;
-    final ArticleModel? nextArticle = shouldAdvance && !Platform.isMacOS
-        ? _nextArticleAfterRemoving(article.entryId)
-        : null;
-
-    UndoService.applyFilterKeep(article);
-
-    _scheduleReviewedArticleRemoval(article.entryId);
-    if (shouldAdvance && !Platform.isMacOS) {
-      _selectReviewedSuccessor(nextArticle);
-    }
-  }
+  }) => _review(
+    article,
+    'action.keep',
+    UndoService.applyFilterKeep,
+    source,
+    removalAlreadyStaged,
+  );
 
   void _reject(
     ArticleModel article, {
     bool removalAlreadyStaged = false,
     String source = 'unknown',
-  }) {
-    _ReviewAnimProbe.begin(
-      article.entryId,
-      source: source,
-      event: 'action.reject',
-      fields: {
-        'selected': _selectedArticle.value?.entryId == article.entryId,
-        'index': _articles.indexWhere((a) => a.entryId == article.entryId),
-        'count': _articles.length,
-        'preStaged': removalAlreadyStaged,
-      },
-    );
+  }) => _review(
+    article,
+    'action.reject',
+    UndoService.applyFilterReject,
+    source,
+    removalAlreadyStaged,
+  );
+
+  void _misclassifyKeep(ArticleModel article, {required String source}) =>
+      _review(
+        article,
+        'action.misclassifyKeep',
+        (row) => UndoService.applyMisclassify(row, reject: false),
+        source,
+        false,
+      );
+
+  void _review(
+    ArticleModel article,
+    String event,
+    ValueChanged<ArticleModel> apply,
+    String source,
+    bool removalAlreadyStaged,
+  ) {
+    if (_ReviewAnimProbe.enabled) {
+      _ReviewAnimProbe.begin(
+        article.entryId,
+        source: source,
+        event: event,
+        fields: {
+          'selected': _selectedArticle.value?.entryId == article.entryId,
+          'index': _articles.indexWhere((a) => a.entryId == article.entryId),
+          'count': _articles.length,
+          'preStaged': removalAlreadyStaged,
+        },
+      );
+    }
     if (Platform.isMacOS && !removalAlreadyStaged) {
       final accepted = _listCoordinator.beginRemoval(article.entryId);
       _ReviewAnimProbe.log(article.entryId, 'coordinator.begin', {
@@ -653,63 +592,8 @@ class _FilterReviewPageState extends State<FilterReviewPage> {
     if (Platform.isMacOS) {
       _pendingReviewActionIds.add(article.entryId);
     }
-    final bool shouldAdvance =
-        _selectedArticle.value?.entryId == article.entryId;
-    final ArticleModel? nextArticle = shouldAdvance && !Platform.isMacOS
-        ? _nextArticleAfterRemoving(article.entryId)
-        : null;
-
-    UndoService.applyFilterReject(article);
-
+    apply(article);
     _scheduleReviewedArticleRemoval(article.entryId);
-    if (shouldAdvance && !Platform.isMacOS) {
-      _selectReviewedSuccessor(nextArticle);
-    }
-  }
-
-  void _misclassifyKeep(
-    ArticleModel article, {
-    bool removalAlreadyStaged = false,
-    String source = 'unknown',
-  }) {
-    _ReviewAnimProbe.begin(
-      article.entryId,
-      source: source,
-      event: 'action.misclassifyKeep',
-      fields: {
-        'selected': _selectedArticle.value?.entryId == article.entryId,
-        'index': _articles.indexWhere((a) => a.entryId == article.entryId),
-        'count': _articles.length,
-        'preStaged': removalAlreadyStaged,
-      },
-    );
-    if (Platform.isMacOS && !removalAlreadyStaged) {
-      final accepted = _listCoordinator.beginRemoval(article.entryId);
-      _ReviewAnimProbe.log(article.entryId, 'coordinator.begin', {
-        'accepted': accepted,
-      });
-      if (!accepted) {
-        _ReviewAnimProbe.finish(article.entryId);
-        return;
-      }
-    } else if (Platform.isMacOS) {
-      _ReviewAnimProbe.log(article.entryId, 'coordinator.pre-staged');
-    }
-    if (Platform.isMacOS) {
-      _pendingReviewActionIds.add(article.entryId);
-    }
-    final bool shouldAdvance =
-        _selectedArticle.value?.entryId == article.entryId;
-    final ArticleModel? nextArticle = shouldAdvance && !Platform.isMacOS
-        ? _nextArticleAfterRemoving(article.entryId)
-        : null;
-
-    UndoService.applyMisclassify(article, reject: false);
-
-    _scheduleReviewedArticleRemoval(article.entryId);
-    if (shouldAdvance && !Platform.isMacOS) {
-      _selectReviewedSuccessor(nextArticle);
-    }
   }
 
   bool? _prepareRedo(UndoAction action) {
@@ -795,16 +679,20 @@ class _FilterReviewPageState extends State<FilterReviewPage> {
     return _buildMobileScaffold(context, cs);
   }
 
+  bool get _llmActive {
+    final queued = AutoFilterWorker.queuedCount.value;
+    final processing = AutoFilterWorker.processingCount.value;
+    ArticleRelationService.recordsVersion.value;
+    final relationActive =
+        ArticleRelationService.isEnabled &&
+        (ArticleRelationService.pendingCount > 0 ||
+            ArticleRelationWorker.processingCount.value > 0);
+    return queued > 0 || processing > 0 || relationActive;
+  }
+
   Widget _buildMobileScaffold(BuildContext context, ColorScheme cs) {
     Widget buildBody(BuildContext bodyContext) => Obx(() {
-      final q = AutoFilterWorker.queuedCount.value;
-      final p = AutoFilterWorker.processingCount.value;
-      ArticleRelationService.recordsVersion.value;
-      final relationActive =
-          ArticleRelationService.isEnabled &&
-          (ArticleRelationService.pendingCount > 0 ||
-              ArticleRelationWorker.processingCount.value > 0);
-      final llmActive = q > 0 || p > 0 || relationActive;
+      final llmActive = _llmActive;
 
       return Column(
         children: [
@@ -845,40 +733,13 @@ class _FilterReviewPageState extends State<FilterReviewPage> {
                           },
                           keepColor: const Color(0xFF10B981),
                           rejectColor: cs.error,
-                          child: Obx(() {
-                            final selectedId = _selectedArticle.value?.entryId;
-                            return ArticleCard(
-                              article: article,
-                              isSelected:
-                                  Platform.isMacOS &&
-                                  selectedId == article.entryId,
-                              showFeedTitle: true,
-                              showSummary: true,
-                              outerPadding: EdgeInsets.zero,
-                              onTap: () {
-                                if (Platform.isMacOS) {
-                                  _selectedArticle.value = article;
-                                } else {
-                                  final sequence = _articles.toList();
-                                  // PageView 索引按 entryId 重新查找。
-                                  final resolvedIndex = sequence.indexWhere(
-                                    (candidate) =>
-                                        candidate.entryId == article.entryId,
-                                  );
-                                  Get.toNamed(
-                                    Routes.article,
-                                    arguments: {
-                                      'article': article,
-                                      'sequence': sequence,
-                                      'index': resolvedIndex < 0
-                                          ? 0
-                                          : resolvedIndex,
-                                    },
-                                  );
-                                }
-                              },
-                            );
-                          }),
+                          child: ArticleCard(
+                            article: article,
+                            showSummary: true,
+                            outerPadding: EdgeInsets.zero,
+                            onTap: () =>
+                                openArticleFromList(article, _articles),
+                          ),
                         ),
                       );
                     },
@@ -922,14 +783,7 @@ class _FilterReviewPageState extends State<FilterReviewPage> {
                 onSync: _syncReviewArticles,
               ),
               body: Obx(() {
-                final q = AutoFilterWorker.queuedCount.value;
-                final p = AutoFilterWorker.processingCount.value;
-                ArticleRelationService.recordsVersion.value;
-                final relationActive =
-                    ArticleRelationService.isEnabled &&
-                    (ArticleRelationService.pendingCount > 0 ||
-                        ArticleRelationWorker.processingCount.value > 0);
-                final llmActive = q > 0 || p > 0 || relationActive;
+                final llmActive = _llmActive;
 
                 return ScrollbarTheme(
                   data: MacGlassScrollbarStyle.articlePaneTheme(context),
@@ -944,7 +798,6 @@ class _FilterReviewPageState extends State<FilterReviewPage> {
                             padding: MacArticleListChrome.contentPadding(
                               context,
                             ),
-                            separatorBuilder: (_, _) => const SizedBox.shrink(),
                             onInsert: ReviewRestoreProbe.enabled
                                 ? (
                                     article,
@@ -965,7 +818,6 @@ class _FilterReviewPageState extends State<FilterReviewPage> {
                           Positioned.fill(
                             child: DelayedVisibility(
                               visible: _articles.isEmpty,
-                              delay: const Duration(milliseconds: 220),
                               child: _buildEmptyState(cs, llmActive: llmActive),
                             ),
                           ),
@@ -1026,8 +878,8 @@ class _FilterReviewPageState extends State<FilterReviewPage> {
                   },
                   onClose: _clearSelectionAndFocusEmptyDetail,
                   onOpenSource: _openArticleSource,
-                  onPrevious: () => _selectRelativeArticle(-1),
-                  onNext: () => _selectRelativeArticle(1),
+                  onPrevious: () => _listCoordinator.selectRelative(-1),
+                  onNext: () => _listCoordinator.selectRelative(1),
                   onMKeyPressed: () {
                     final currentSelected = _selectedArticle.value;
                     if (currentSelected != null) {
@@ -1465,16 +1317,18 @@ class _MacTrackpadReviewSwipeState extends State<_MacTrackpadReviewSwipe>
     final source = action == _ReviewSwipeAction.keep
         ? 'trackpadKeep'
         : 'trackpadReject';
-    _ReviewAnimProbe.begin(
-      widget.probeId,
-      source: source,
-      event: 'swipe.commit-request',
-      fields: {
-        'offset': offset.toStringAsFixed(1),
-        'width': _width.toStringAsFixed(1),
-        'velocity': velocity.toStringAsFixed(1),
-      },
-    );
+    if (_ReviewAnimProbe.enabled) {
+      _ReviewAnimProbe.begin(
+        widget.probeId,
+        source: source,
+        event: 'swipe.commit-request',
+        fields: {
+          'offset': offset.toStringAsFixed(1),
+          'width': _width.toStringAsFixed(1),
+          'velocity': velocity.toStringAsFixed(1),
+        },
+      );
+    }
     if (!widget.onWillCommit()) {
       _ReviewAnimProbe.log(widget.probeId, 'swipe.commit-rejected');
       _ReviewAnimProbe.finish(widget.probeId);
@@ -1762,8 +1616,6 @@ class _MacReviewRow extends StatelessWidget {
                 );
               }
             : null,
-        enableHover: true,
-        enablePress: true,
         borderRadius: BorderRadius.circular(ArticleCardChrome.radius),
         child: Material(
           color: ArticleCardChrome.fillColor(context, selected: selected),
@@ -1835,18 +1687,16 @@ class _MacReviewRow extends StatelessWidget {
                                 maxLines: 2,
                               ),
                             ],
-                            if (summaryText.isNotEmpty) ...[
-                              const SizedBox(height: 7),
-                              _ReviewInfoBlock(
-                                icon: _summaryIconFor(summaryStatus),
-                                label: '摘要',
-                                text: summaryText,
-                                color: _summaryColorFor(cs, summaryStatus),
-                                maxLines: summaryStatus == SummaryStatus.done
-                                    ? 3
-                                    : 1,
-                              ),
-                            ],
+                            const SizedBox(height: 7),
+                            _ReviewInfoBlock(
+                              icon: _summaryIconFor(summaryStatus),
+                              label: '摘要',
+                              text: summaryText,
+                              color: _summaryColorFor(cs, summaryStatus),
+                              maxLines: summaryStatus == SummaryStatus.done
+                                  ? 3
+                                  : 1,
+                            ),
                           ],
                         );
                       }),

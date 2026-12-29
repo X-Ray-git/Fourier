@@ -72,15 +72,15 @@ class MainFlutterWindow: NSWindow {
     return host
   }
 
+  private func sidebarBackdropFrame(in bounds: NSRect) -> NSRect {
+    let inset = sidebarMargin - Metrics.sidebarBackdropBleed
+    return NSRect(x: inset, y: inset, width: sidebarWidth - 2 * inset,
+                  height: max(0, bounds.height - 2 * inset))
+  }
+
   private func makeSidebarBackdrop(in bounds: NSRect) -> NSView {
-    let margin = sidebarMargin
     let bleed = Metrics.sidebarBackdropBleed
-    let frame = NSRect(
-      x: margin - bleed,
-      y: margin - bleed,
-      width: sidebarWidth - margin * 2 + bleed * 2,
-      height: max(0, bounds.height - margin * 2 + bleed * 2)
-    )
+    let frame = sidebarBackdropFrame(in: bounds)
 
     if #available(macOS 26.0, *) {
       let glassView = NSGlassEffectView(frame: frame)
@@ -117,7 +117,6 @@ class MainFlutterWindow: NSWindow {
     guard width.isFinite,
           margin.isFinite,
           radius.isFinite,
-          width > 0,
           margin >= 0,
           radius >= 0,
           width > margin * 2 else {
@@ -134,12 +133,7 @@ class MainFlutterWindow: NSWindow {
     sidebarBackdropHost.frame = contentView.bounds
     sidebarBackdropHost.layer?.cornerRadius = Metrics.windowRadius
     let bleed = Metrics.sidebarBackdropBleed
-    sidebarBackdrop.frame = NSRect(
-      x: sidebarMargin - bleed,
-      y: sidebarMargin - bleed,
-      width: sidebarWidth - sidebarMargin * 2 + bleed * 2,
-      height: max(0, contentView.bounds.height - sidebarMargin * 2 + bleed * 2)
-    )
+    sidebarBackdrop.frame = sidebarBackdropFrame(in: contentView.bounds)
     if #available(macOS 26.0, *), let glassView = sidebarBackdrop as? NSGlassEffectView {
       glassView.cornerRadius = sidebarRadius + bleed
     } else {

@@ -1,5 +1,7 @@
 package io.github.xraygit.fourier
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.content.ContentProviderClient
 import android.content.Context
 import android.content.Intent
@@ -8,7 +10,6 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.FileProvider
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -184,12 +185,11 @@ class MainActivity : FlutterActivity() {
                 if (client != null) {
                     val extra = Bundle().apply {
                         putString("package", packageName)
-                        putString("class", "$packageName.${javaClass.simpleName}")
+                        putString("class", this@MainActivity.componentName.className)
                         putInt("badgenumber", count)
                     }
                     val result = client.call("change_badge", null, extra)
-                    val ok = result?.getInt("result") == 0
-                    ok
+                    result?.getInt("result") == 0
                 } else false
             } finally {
                 client?.close()
@@ -206,6 +206,10 @@ class MainActivity : FlutterActivity() {
             nm.cancel(BADGE_NOTIFICATION_ID)
             return
         }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(

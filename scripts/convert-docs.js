@@ -17,25 +17,8 @@
 const fs = require('fs');
 const path = require('path');
 
-const ROOT = path.resolve(__dirname, '..');
-const WIKI = path.join(ROOT, 'docs', 'agent_handoff');
-
-const SKIP_FILES = new Set(['home.md']);
-
-function normalizeRel(p) {
-  const out = [];
-  let escaped = 0;
-  for (const seg of p.split('/')) {
-    if (seg === '' || seg === '.') continue;
-    if (seg === '..') {
-      if (out.length) out.pop();
-      else escaped++;
-    } else {
-      out.push(seg);
-    }
-  }
-  return '../'.repeat(escaped) + out.join('/');
-}
+const { ROOT, WIKI, HOME, wikiFiles } = require('./docs-files');
+const { normalizeRel, relFromDir } = require(path.join(WIKI, 'assets', 'wiki-common.js'));
 
 function joinRel(dir, rel) {
   return normalizeRel((dir ? dir + '/' : '') + rel);
@@ -71,19 +54,16 @@ function rewriteHref(href, ctx) {
   const isMd = /\.md$/i.test(target);
   const resolved = joinRel(ctx.dir, target); // 相对 wiki 根（可能带 .. 前缀）
   const escapesWiki = resolved.startsWith('../');
-  const depth = ctx.dir ? ctx.dir.split('/').filter(Boolean).length : 0;
-  const toPage = (wikiRel) => '../'.repeat(depth) + wikiRel;
 
   if (isMd) {
     if (!escapesWiki) {
       const htmlRel = resolved.replace(/\.md$/i, '.html');
-      if (htmlRel === 'index.html') {
-        // wiki 内 README.md → 仓库根首页
-        const toRoot = '../'.repeat(depth + 2) + 'index.html';
-        return toRoot + frag;
+      if (htmlRel === 'README.html' || htmlRel === 'index.html') {
+        // 仅 Wiki 根 README 并入首页，归档等子目录的 README 保留原名。
+        return (ctx.rootMode ? 'index.html' : relFromDir(ctx.dir, '../../index.html')) + frag;
       }
       if (ctx.rootMode) return 'docs/agent_handoff/' + htmlRel + frag;
-      return toPage(htmlRel) + frag;
+      return relFromDir(ctx.dir, htmlRel) + frag;
     }
     // 指向 wiki 根之外（仓库根的 .md 数据文件，如 THIRD_PARTY_NOTICES.md）
     if (ctx.rootMode) {
@@ -131,8 +111,7 @@ __WIKI_FULL__
         <input id="wiki-search-input" type="search" placeholder="搜索文档…" autocomplete="off" aria-label="搜索文档">
       </div>
       <button id="theme-toggle" type="button" class="theme-toggle" aria-label="切换明暗主题" title="切换明暗主题">
-        <svg class="theme-icon-auto" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
-        <svg class="theme-icon-light" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        <span class="theme-icon-auto" aria-hidden="true"></span>
         <svg class="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
         <svg class="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
       </button>
@@ -170,19 +149,10 @@ __CONTENT__
 </html>
 `;
 
-function depthOf(relDir) {
-  return relDir ? relDir.split('/').filter(Boolean).length : 0;
-}
-
-function wikiBaseFor(relDir) {
-  const d = depthOf(relDir);
-  return d === 0 ? '.' : '../'.repeat(d).replace(/\/$/, '');
-}
-
 function convertFile(relPath, rootMode) {
   const absMd = path.join(WIKI, relPath);
   const md = fs.readFileSync(absMd, 'utf8');
-  const dir = path.dirname(relPath).replace(/^\.$/, '');
+  const dir = path.dirname(relPath).replace(/^\.$/, '').split(path.sep).join('/');
 
   const ctx = { dir, rootMode };
   const rewritten = rewriteLinks(md, ctx);
@@ -193,10 +163,10 @@ function convertFile(relPath, rootMode) {
   if (rootMode) {
     wikiBase = 'docs/agent_handoff';
     repoRoot = '.';
-    outPath = path.join(ROOT, 'index.html');
+    outPath = HOME;
   } else {
-    wikiBase = wikiBaseFor(dir);
-    repoRoot = wikiBase === '.' ? '../..' : wikiBase + '/../..';
+    wikiBase = relFromDir(dir, '').replace(/\/$/, '') || '.';
+    repoRoot = relFromDir(dir, '../..');
     outPath = path.join(WIKI, dir, path.basename(relPath).replace(/\.md$/i, '.html'));
   }
 
@@ -214,20 +184,10 @@ function convertFile(relPath, rootMode) {
   return outPath;
 }
 
-function collectMd(dir, acc) {
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === 'assets') continue;
-    const p = path.join(dir, entry.name);
-    if (entry.isDirectory()) collectMd(p, acc);
-    else if (/\.md$/i.test(entry.name) && !SKIP_FILES.has(entry.name)) acc.push(p);
-  }
-  return acc;
-}
-
 function main() {
   const rootMode = process.argv.includes('--root');
-  const mdFiles = collectMd(WIKI, []);
-  mdFiles.sort();
+  const mdFiles = wikiFiles('.md').filter(file => path.basename(file) !== 'home.md');
+  let count = mdFiles.length;
   for (const abs of mdFiles) {
     const rel = path.relative(WIKI, abs);
     convertFile(rel, false);
@@ -236,11 +196,12 @@ function main() {
     const homeAbs = path.join(WIKI, 'home.md');
     if (fs.existsSync(homeAbs)) {
       convertFile('home.md', true);
+      count++;
     } else {
       console.log('home.md 不存在（首页已是直接编辑的 index.html），跳过。');
     }
   }
-  console.log('done. pages:', mdFiles.length + (rootMode ? 1 : 0));
+  console.log('done. pages:', count);
 }
 
 main();

@@ -69,6 +69,56 @@ void main() {
   });
 
   test(
+    'no body and no URL finishes parsing without waiting for a fetch',
+    () async {
+      final article = _article(content: '').copyWith(url: '');
+      controller = ArticleController(article)..onInit();
+      await _waitForContent(controller!, '');
+      expect(controller!.chunks, isEmpty);
+      expect(controller!.isFetchingContent.value, isFalse);
+      expect(controller!.isFetchingReadability.value, isFalse);
+      expect(adapter.requests, 0);
+    },
+  );
+
+  test(
+    'deleting a translation during parsing cannot restore stale chunks',
+    () async {
+      final article = _article(content: _longBody);
+      await GStorage.translations.put(
+        article.entryId,
+        const TranslationRecord(
+          status: TranslationStatus.done,
+          translatedContent: '<p>obsolete</p>',
+          updatedAt: 1,
+        ).toJson(),
+      );
+      controller = ArticleController(article)..onInit();
+      expect(controller!.isParsingContent.value, isTrue);
+      await TranslationService.deleteTranslation(article.entryId);
+      await _waitForContent(controller!, _longBody);
+      expect(controller!.isTranslated.value, isFalse);
+      expect(controller!.translationContent.value, isEmpty);
+      expect(controller!.translatedChunks, isEmpty);
+      expect(controller!.showTranslation.value, isFalse);
+    },
+  );
+
+  test('mounted reader follows summary completion and deletion', () async {
+    final article = _article();
+    controller = ArticleController(article)..onInit();
+    await _waitForContent(controller!, _excerpt);
+    expect(controller!.isSummarized.value, isFalse);
+    await GStorage.summaries.put(article.entryId, 'Background result');
+    SummaryService.resetForAccountChange();
+    await Future<void>.delayed(Duration.zero);
+    expect(controller!.isSummarized.value, isTrue);
+    SummaryService.deleteSummary(article.entryId);
+    await Future<void>.delayed(Duration.zero);
+    expect(controller!.isSummarized.value, isFalse);
+  });
+
+  test(
     'opens the persisted body when the list still contains an excerpt',
     () async {
       final incoming = _article();

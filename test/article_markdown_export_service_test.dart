@@ -105,6 +105,7 @@ void main() {
     ]);
 
     expect(markdown, isNot(contains('# 静默订阅源导出')));
+    expect(markdown, contains('# First'));
     expect(markdown.indexOf('# First'), lessThan(markdown.indexOf('# Second')));
     expect(markdown, contains('First body'));
     expect(markdown, contains('\n\n---\n\n# Second'));
@@ -118,6 +119,30 @@ void main() {
     expect(markdown, contains('# Missing body'));
     expect(markdown, contains('> 原文：https://example.com/1'));
     expect(markdown, contains('> 正文尚未缓存'));
+  });
+
+  test('mixed lists preserve the parent, nested item and sibling', () async {
+    final markdown = await ArticleMarkdownExportService.buildBatch([
+      article(
+        content:
+            '<ul><li>parent<ol><li>inner</li></ol></li><li>sibling</li></ul>',
+      ),
+    ]);
+    expect(markdown, contains('- parent\n  1. inner\n- sibling'));
+  });
+
+  test('tables without cells terminate and keep caption text', () {
+    final markdown = ArticleMarkdownExportService.buildArticle(
+      article: article(),
+      chunks: const [
+        HtmlChunk(type: HtmlChunkType.table, content: '<table></table>'),
+        HtmlChunk(
+          type: HtmlChunkType.table,
+          content: '<table><caption>Caption</caption></table>',
+        ),
+      ],
+    );
+    expect(markdown, contains('Caption'));
   });
 
   test('malformed wrapped lists do not recurse indefinitely', () {

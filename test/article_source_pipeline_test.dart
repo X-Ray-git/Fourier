@@ -1,4 +1,3 @@
-import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fourier/models/article.dart';
 import 'package:fourier/models/feed.dart';
@@ -13,6 +12,7 @@ import 'package:fourier/utils/article_length_estimator.dart';
 import 'package:fourier/utils/storage.dart';
 
 import 'support/hive_test_helper.dart';
+import 'support/llm_response.dart';
 
 const _feedUrl = 'http://feeds-origin.appinn.com/appinns';
 const _notice =
@@ -37,18 +37,6 @@ ArticleModel _article() => ArticleModel(
   title: 'Example article',
   url: 'https://example.com/project',
   content: '<p>正常正文。</p>$_notice',
-);
-
-Response<dynamic> _response(String content) => Response<dynamic>(
-  requestOptions: RequestOptions(path: '/chat/completions'),
-  statusCode: 200,
-  data: {
-    'choices': [
-      {
-        'message': {'content': content},
-      },
-    ],
-  },
 );
 
 void main() {
@@ -115,11 +103,11 @@ void main() {
     final requests = <Object?>[];
     ArticleFilterService.debugPostOverride = (_, {data, options}) async {
       requests.add(data);
-      return _response('{"should_reject":false,"reason":"正常内容"}');
+      return llmSuccess('{"should_reject":false,"reason":"正常内容"}');
     };
     SummaryService.debugPostOverride = (_, {data, options}) async {
       requests.add(data);
-      return _response('{"needs_visual_context":false,"summary":"正文摘要"}');
+      return llmSuccess('{"needs_visual_context":false,"summary":"正文摘要"}');
     };
     final filtered = await ArticleFilterService.filterArticle(_article());
     final summarized = await SummaryService.summarizeArticle(

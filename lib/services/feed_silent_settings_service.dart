@@ -180,21 +180,6 @@ abstract final class FeedSilentSettingsService {
     return count;
   }
 
-  static Future<void> clearAllSettings() async {
-    final keysToDelete = <String>[];
-    for (final key in GStorage.setting.keys) {
-      if (key is String && key.startsWith(silentKeyPrefix)) {
-        keysToDelete.add(key);
-      }
-    }
-    for (final key in keysToDelete) {
-      await GStorage.setting.delete(key);
-    }
-    if (keysToDelete.isNotEmpty) {
-      version.value++;
-    }
-  }
-
   static String _validateNewName(String name, {String? excludingId}) {
     final normalized = name.trim();
     if (!_isValidGroupName(normalized)) {

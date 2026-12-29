@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:html/parser.dart' as html_parser;
 import 'package:html/dom.dart' as dom;
+
 import 'color_parser.dart';
 
 /// 一个用于调整 HTML 字符串中内联颜色样式的工具类，确保其在特定背景色下达到足够的对比度。
@@ -11,10 +12,13 @@ class HtmlContrastUtils {
 
   /// 调整 HTML 字符串，使其内部硬编码的颜色在 [backgroundColor] 下具有至少 [minContrast] 的对比度。
   /// 对于深色模式，如果文本颜色过深，会被智能提亮。
-  static String adjustHtmlContrast(String html, Color backgroundColor, {double minContrast = 4.5}) {
+  static String adjustHtmlContrast(
+    String html,
+    Color backgroundColor, {
+    double minContrast = 4.5,
+  }) {
     if (html.isEmpty) return html;
 
-    // 缓存 Key 组合了背景色和 HTML 内容
     final cacheKey = '${backgroundColor.toARGB32()}_$html';
     if (_cache.containsKey(cacheKey)) {
       final cached = _cache[cacheKey]!;
@@ -24,13 +28,11 @@ class HtmlContrastUtils {
       return cached;
     }
 
-    // 解析 HTML 片段
     final fragment = html_parser.parseFragment(html);
     bool changed = _processNode(fragment, backgroundColor, minContrast);
 
     final result = changed ? fragment.outerHtml : html;
 
-    // 维护缓存大小
     if (_cache.length >= _maxCacheSize) {
       _cache.remove(_cache.keys.first);
     }
@@ -43,20 +45,17 @@ class HtmlContrastUtils {
     bool changed = false;
 
     if (node is dom.Element) {
-      // 1. 处理 style 属性 (如 style="color: #333333;")
-      if (node.attributes.containsKey('style')) {
-        final styleStr = node.attributes['style'];
-        if (styleStr != null && styleStr.isNotEmpty) {
-          final newStyle = _adjustStyleString(styleStr, bg, minContrast);
-          if (newStyle != styleStr) {
-            node.attributes['style'] = newStyle;
-            changed = true;
-          }
+      final styleStr = node.attributes['style'];
+      if (styleStr != null && styleStr.isNotEmpty) {
+        final newStyle = _adjustStyleString(styleStr, bg, minContrast);
+        if (newStyle != styleStr) {
+          node.attributes['style'] = newStyle;
+          changed = true;
         }
       }
 
-      // 2. 处理老旧的 font 标签 (如 <font color="#333333">)
-      if (node.localName == 'font' && node.attributes.containsKey('color')) {
+      // 兼容旧式 <font color="#333333">。
+      if (node.localName == 'font') {
         final colorStr = node.attributes['color'];
         if (colorStr != null && colorStr.isNotEmpty) {
           final c = ColorParser.parseCssColor(colorStr);
@@ -71,7 +70,6 @@ class HtmlContrastUtils {
       }
     }
 
-    // 递归处理子节点
     for (final child in node.nodes) {
       if (_processNode(child, bg, minContrast)) {
         changed = true;
@@ -81,7 +79,11 @@ class HtmlContrastUtils {
     return changed;
   }
 
-  static String _adjustStyleString(String styleStr, Color bg, double minContrast) {
+  static String _adjustStyleString(
+    String styleStr,
+    Color bg,
+    double minContrast,
+  ) {
     final parts = styleStr.split(';');
     bool changed = false;
 
@@ -105,8 +107,6 @@ class HtmlContrastUtils {
           }
         }
       }
-      // 如果将来需要处理 background-color，可以在这里扩展。
-      // 当前主要解决深色模式下，深色文字看不清的问题。
     }
 
     if (changed) {
@@ -131,7 +131,6 @@ class HtmlContrastUtils {
     if (ratio >= minContrast) return fg;
 
     // 获取透明度值，以便在混合后恢复
-    // 兼容新版 Flutter Color 属性
     final double alpha = (fg.a).toDouble();
 
     Color currentFg = fg;

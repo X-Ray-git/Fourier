@@ -7,8 +7,7 @@ import 'package:fourier/services/auto_filter_worker.dart';
 import 'package:fourier/services/auto_readability_worker.dart';
 import 'package:fourier/services/auto_summary_worker.dart';
 import 'package:fourier/services/auto_translation_worker.dart';
-import 'package:fourier/services/feed_readability_settings_service.dart';
-import 'package:fourier/services/feed_translation_settings_service.dart';
+import 'package:fourier/services/feed_automation.dart';
 import 'package:fourier/services/local_article_db_service.dart';
 import 'package:fourier/utils/storage.dart';
 
@@ -31,8 +30,8 @@ final String _longHtml = '<div><p>${'很长的有效正文内容。' * 40}</p></
 void main() {
   setUp(() async {
     await HiveTestHelper.setUp();
-    await FeedReadabilitySettingsService.setAutoReadability('feed-1', true);
-    await FeedTranslationSettingsService.setAutoTranslate('feed-1', true);
+    await FeedAutomation.readability.setEnabled('feed-1', true);
+    await FeedAutomation.translation.setEnabled('feed-1', true);
     // 默认拦截下游 AI 真实调用，避免测试触发真实网络请求。
     AutoTranslationWorker.debugRunOverride = (article) async {};
     AutoSummaryWorker.debugRunOverride = (article) async {};
@@ -85,6 +84,30 @@ void main() {
       expect(state, isA<Map>());
       expect((state as Map)['attempts'], 1);
       expect((state)['lastError'], isA<String>());
+    });
+
+    test('Cookie 提示不能覆盖订阅原文或被标为成功抓取', () async {
+      const original = '<p>A short article is here.</p>';
+      final article = _article(9, content: original);
+      LocalArticleDbService.upsertOne(article);
+      AutoReadabilityWorker.debugFetchOverride = (_) async => '''
+<div id="story">A short article is here.</div>
+<div role="dialog" class="cookie-banner">We use cookies to improve this website. Please accept or manage your preferences.</div>
+''';
+      final filtered = Completer<String?>();
+      AutoFilterWorker.debugRunOverride = (input) async {
+        filtered.complete(input.content);
+      };
+      AutoReadabilityWorker.enqueueOne(article);
+
+      expect(
+        await filtered.future.timeout(const Duration(seconds: 3)),
+        original,
+      );
+      expect(GStorage.articleDb.get('entry-9')['content'], original);
+      expect(GStorage.setting.get('readability_fetched_entry-9'), isNull);
+      final state = GStorage.setting.get('readability_fetch_state_entry-9');
+      expect(state['lastError'], 'no readability content parsed');
     });
 
     test('解析出的正文未比摘要长时不写成功标记', () async {

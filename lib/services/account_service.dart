@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:get/get.dart';
+import 'package:synchronized/synchronized.dart';
 
 import '../common/constants/constants.dart';
 import '../models/folo_account_profile.dart';
@@ -11,6 +12,7 @@ import 'folo_auth_service.dart';
 
 /// Folo 单活动账号的凭据、显示资料与切换生命周期。
 class AccountService extends GetxController {
+  static final _changes = Lock();
   static AccountService get instance => Get.find<AccountService>();
 
   final isLoggedIn = false.obs;
@@ -23,34 +25,41 @@ class AccountService extends GetxController {
     unawaited(refreshProfileIfMissing());
   }
 
-  void reload({bool notifyAccountChange = false}) {
-    _checkLogin();
-    if (notifyAccountChange) accountRevision.value++;
-  }
-
   void _checkLogin() {
-    final token =
-        GStorage.setting.get(StorageKeys.sessionToken, defaultValue: '')
-            as String;
+    final token = sessionToken ?? '';
     isLoggedIn.value = token.isNotEmpty;
     profile.value = token.isEmpty
         ? null
         : FoloAccountProfile.fromJson(
-            GStorage.setting.get(StorageKeys.foloAccountProfile),
+            GStorage.accountChange.committedValue(
+              StorageKeys.foloAccountProfile,
+            ),
           );
   }
 
   Future<void> switchSessionToken(
     String sessionToken, {
     FoloAccountProfile? profile,
+    String? deepseekKey,
   }) {
     return applyAccountChange(
       nextSessionToken: sessionToken,
       nextProfile: profile,
+      rollbackKeys: [if (deepseekKey != null) StorageKeys.deepseekApiKey],
       persist: () async {
-        await GStorage.setting.put(StorageKeys.sessionToken, sessionToken);
+        await GStorage.setting.put(
+          StorageKeys.sessionToken,
+          sessionToken.trim(),
+        );
         await GStorage.setting.delete(StorageKeys.clientId);
         await GStorage.setting.delete(StorageKeys.sessionId);
+        if (deepseekKey != null) {
+          if (deepseekKey.isEmpty) {
+            await GStorage.setting.delete(StorageKeys.deepseekApiKey);
+          } else {
+            await GStorage.setting.put(StorageKeys.deepseekApiKey, deepseekKey);
+          }
+        }
       },
     );
   }
@@ -70,58 +79,71 @@ class AccountService extends GetxController {
   Future<T> applyAccountChange<T>({
     required String? nextSessionToken,
     FoloAccountProfile? nextProfile,
+    Iterable<String> rollbackKeys = const [],
     required Future<T> Function() persist,
-  }) async {
-    final current = sessionToken?.trim() ?? '';
+  }) => _changes.synchronized(() async {
+    final journal = GStorage.accountChange;
+    if (journal.pending) {
+      // An earlier rollback may itself have hit a storage error. Keep workers
+      // paused until the saved account can be restored, including a same-token
+      // retry that would otherwise skip the account-change path below.
+      await journal.recover();
+      _finishChange();
+    }
+    final current = sessionToken ?? '';
     final next = nextSessionToken?.trim() ?? '';
-    final changed = current != next;
-    if (!changed) {
+    if (current == next) {
       final result = await persist();
       await _persistProfile(next.isEmpty ? null : nextProfile);
       _checkLogin();
       return result;
     }
 
-    final previousProfile = profile.value;
-    var nextCredentialsPersisted = false;
-    AccountDataService.beginAccountChange();
     try {
+      AccountDataService.beginAccountChange();
+      await journal.begin(rollbackKeys);
       final result = await persist();
       await _persistProfile(next.isEmpty ? null : nextProfile);
-      nextCredentialsPersisted = true;
-      await AccountDataService.clearForAccountChange();
-      return result;
-    } catch (error, stackTrace) {
-      if (!nextCredentialsPersisted) {
-        if (current.isEmpty) {
-          await GStorage.setting.delete(StorageKeys.sessionToken);
-        } else {
-          await GStorage.setting.put(StorageKeys.sessionToken, current);
-        }
-        await _persistProfile(previousProfile);
+      final stored = GStorage.setting.get(StorageKeys.sessionToken) as String?;
+      if ((stored?.trim() ?? '') != next) {
+        throw StateError('账号凭据没有正确保存');
       }
-      Error.throwWithStackTrace(error, stackTrace);
+      // A failed import, profile write or flush must leave local data intact.
+      await GStorage.setting.flush();
+      await AccountDataService.clearForAccountChange();
+      await journal.commit();
+      return result;
+    } catch (_) {
+      await journal.recover();
+      rethrow;
     } finally {
-      // Invalidate again so requests started during the cleanup window with
-      // the previous token cannot write into the next account's state.
-      AccountSessionGuard.finishAccountChange();
-      // Even a rare cleanup/storage failure may leave a partial reset. Re-read
-      // the persisted token and force account-aware controllers to reload.
-      _checkLogin();
-      accountRevision.value++;
+      if (!journal.pending) _finishChange();
     }
+  });
+
+  void _finishChange() {
+    AccountSessionGuard.finishAccountChange();
+    _checkLogin();
+    accountRevision.value++;
   }
 
-  String? get sessionToken =>
-      GStorage.setting.get(StorageKeys.sessionToken) as String?;
+  String? get sessionToken => (GStorage.accountChange.committedValue(
+    StorageKeys.sessionToken,
+  ) as String?)?.trim();
 
   Future<void> refreshProfileIfMissing() async {
-    final token = sessionToken?.trim() ?? '';
+    if (AccountSessionGuard.isTransitioning || GStorage.accountChange.pending) {
+      return;
+    }
+    final token = sessionToken ?? '';
+    final revision = AccountSessionGuard.revision;
     if (token.isEmpty || profile.value != null || _refreshingProfile) return;
     _refreshingProfile = true;
     try {
       final candidate = await FoloAuthService.validateSessionToken(token);
-      if ((sessionToken?.trim() ?? '') != token) return;
+      if (!AccountSessionGuard.isCurrent(revision) || sessionToken != token) {
+        return;
+      }
       await _persistProfile(candidate.profile);
       _checkLogin();
     } catch (_) {

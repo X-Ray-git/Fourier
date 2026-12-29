@@ -2,7 +2,7 @@ import 'package:html/parser.dart' show HtmlParser;
 
 abstract final class HtmlEntityUtils {
   static final RegExp _entityPattern = RegExp(
-    r'&(#(?:x[0-9a-fA-F]+|\d+)|[a-zA-Z][a-zA-Z0-9]+);',
+    r'&(#(?:[xX][0-9a-fA-F]+|\d+)|[a-zA-Z][a-zA-Z0-9]+);',
   );
 
   static const Map<String, String> _namedEntities = {
@@ -30,8 +30,7 @@ abstract final class HtmlEntityUtils {
     if (!value.contains('&')) return value;
 
     return value.replaceAllMapped(_entityPattern, (match) {
-      final entity = match.group(1);
-      if (entity == null || entity.isEmpty) return match.group(0)!;
+      final entity = match.group(1)!;
 
       if (entity.startsWith('#x') || entity.startsWith('#X')) {
         final codePoint = int.tryParse(entity.substring(2), radix: 16);

@@ -14,8 +14,6 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart' show clampDouble;
 import 'package:flutter/material.dart' hide RefreshIndicator;
 
-double displacement = 40.0;
-
 // The over-scroll distance that moves the indicator to its maximum
 // displacement, as a percentage of the scrollable's container extent.
 double kDragContainerExtentPercentage = 0.25;
@@ -405,10 +403,7 @@ class RefreshIndicatorState extends State<RefreshIndicator>
     } else {
       // Respect the alpha of the given color.
       _valueColor = _positionController.drive(
-        ColorTween(
-          begin: color.withValues(alpha: 0),
-          end: color,
-        ).chain(
+        ColorTween(begin: color.withValues(alpha: 0), end: color).chain(
           CurveTween(curve: const Interval(0.0, 1.0 / _kDragSizeFactorLimit)),
         ),
       );
@@ -540,7 +535,8 @@ class RefreshIndicatorState extends State<RefreshIndicator>
       _status == RefreshIndicatorStatus.drag ||
           _status == RefreshIndicatorStatus.armed,
     );
-    double rawValue = _dragOffset! / (containerExtent * kDragContainerExtentPercentage);
+    double rawValue =
+        _dragOffset! / (containerExtent * kDragContainerExtentPercentage);
     double newValue = rawValue;
 
     if (_status == RefreshIndicatorStatus.armed) {
@@ -716,9 +712,8 @@ class RefreshIndicatorState extends State<RefreshIndicator>
                             RefreshProgressIndicator(
                               semanticsLabel:
                                   widget.semanticsLabel ??
-                                  MaterialLocalizations.of(
-                                    context,
-                                  ).refreshIndicatorSemanticLabel,
+                                  MaterialLocalizations.of(context)
+                                      .refreshIndicatorSemanticLabel,
                               semanticsValue: widget.semanticsValue,
                               value: showIndeterminateIndicator
                                   ? null
@@ -730,9 +725,7 @@ class RefreshIndicatorState extends State<RefreshIndicator>
                             );
 
                         final Widget cupertinoIndicator =
-                            CupertinoActivityIndicator(
-                              color: widget.color,
-                            );
+                            CupertinoActivityIndicator(color: widget.color);
 
                         switch (widget._indicatorType) {
                           case _IndicatorType.material:
@@ -764,15 +757,4 @@ class RefreshIndicatorState extends State<RefreshIndicator>
       ],
     );
   }
-}
-
-Widget refreshIndicator({
-  required RefreshCallback onRefresh,
-  required Widget child,
-}) {
-  return RefreshIndicator(
-    displacement: displacement,
-    onRefresh: onRefresh,
-    child: child,
-  );
 }

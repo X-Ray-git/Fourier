@@ -4,6 +4,12 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive/hive.dart';
+import 'package:fourier/services/account_session_guard.dart';
+import 'package:fourier/services/auto_translation_worker.dart';
+import 'package:fourier/services/feed_automation.dart';
+import 'package:fourier/services/llm_operation.dart';
+import 'package:fourier/services/translation_chunks.dart';
 import 'package:fourier/models/article.dart';
 import 'package:fourier/models/feed.dart';
 import 'package:fourier/services/llm_failure_policy.dart';
@@ -12,9 +18,6 @@ import 'package:fourier/services/subscription_catalog_service.dart';
 import 'package:fourier/utils/storage.dart';
 
 import 'support/hive_test_helper.dart';
-
-/// 临时 Hive box 的重启/重新 hydrate 测试：
-/// 完成后立即退出（重置服务状态再重新水合）也不会丢失翻译。
 
 const _successBody = '''
 {
@@ -42,6 +45,24 @@ ArticleModel _article({String content = '<p>原文内容</p>'}) {
   );
 }
 
+Future<void> _reopenTranslations() async {
+  TranslationService.resetForAccountChange();
+  await GStorage.translations.close();
+  GStorage.translations = await Hive.openBox('translations');
+}
+
+_FakeResponseSpec _completion(String content) => _FakeResponseSpec(
+  statusCode: 200,
+  body: jsonEncode({
+    'choices': [
+      {
+        'message': {'role': 'assistant', 'content': content},
+        'finish_reason': 'stop',
+      },
+    ],
+  }),
+);
+
 void main() {
   setUp(() async {
     await HiveTestHelper.setUp();
@@ -61,6 +82,7 @@ void main() {
   });
 
   tearDown(() async {
+    AutoTranslationWorker.cancelProcessing();
     HttpOverrides.global = null;
     _FakeResponseSpec.current = null;
     _FakeResponseSpec.queued.clear();
@@ -91,13 +113,35 @@ void main() {
     expect(request, isNot(contains('点击链接阅读原文')));
   });
 
-  test('普通翻译：完成后立即重启，译文不丢失', () async {
+  test('Hive 写入尚未完成时，翻译 Future 不得提前完成', () async {
+    TranslationService.ensureHydrated();
+    final box = GStorage.translations;
+    final delayed = _DelayedWriteBox(box);
+    GStorage.translations = delayed;
+    var completed = false;
+    final result = TranslationService.translateArticle(_article())
+        .whenComplete(() {
+          completed = true;
+        });
+    try {
+      await delayed.started.future.timeout(const Duration(seconds: 3));
+      await Future<void>.delayed(Duration.zero);
+      expect(completed, isFalse);
+      expect(TranslationService.isPending('entry-persist'), isTrue);
+    } finally {
+      delayed.release.complete();
+      GStorage.translations = box;
+    }
+    expect((await result).isTranslated, isTrue);
+    expect(box.get('entry-persist')['status'], 'done');
+  });
+
+  test('普通翻译：重新打开数据库，译文不丢失', () async {
     final record = await TranslationService.translateArticle(_article());
     expect(record.isTranslated, isTrue);
     expect(record.translatedContent, contains('译文内容'));
 
-    // 模拟完成立即退出：清空内存态并重新水合（从磁盘读取）。
-    TranslationService.resetForAccountChange();
+    await _reopenTranslations();
     final reloaded = TranslationService.recordOf('entry-persist');
     expect(reloaded, isNotNull);
     expect(reloaded!.isTranslated, isTrue);
@@ -108,17 +152,7 @@ void main() {
   test('JSON 模式返回字符串内裸换行时仍能保留完整译文', () async {
     const malformed =
         '{"translated_title":"标题译文","translated_html":"<p><a href=\\"https://example.com\\">第一段</a></p>\n\n<p>第二段</p>"}';
-    _FakeResponseSpec.current = _FakeResponseSpec(
-      statusCode: 200,
-      body: jsonEncode({
-        'choices': [
-          {
-            'message': {'role': 'assistant', 'content': malformed},
-            'finish_reason': 'stop',
-          },
-        ],
-      }),
-    );
+    _FakeResponseSpec.current = _completion(malformed);
 
     final record = await TranslationService.translateArticle(_article());
 
@@ -132,17 +166,7 @@ void main() {
   test(r'JSON 模式返回非法 \% 转义时仍能保留原字符', () async {
     const malformed =
         r'{"translated_title":"标题译文","translated_html":"<p>提升 45\%</p>"}';
-    _FakeResponseSpec.current = _FakeResponseSpec(
-      statusCode: 200,
-      body: jsonEncode({
-        'choices': [
-          {
-            'message': {'role': 'assistant', 'content': malformed},
-            'finish_reason': 'stop',
-          },
-        ],
-      }),
-    );
+    _FakeResponseSpec.current = _completion(malformed);
 
     final record = await TranslationService.translateArticle(_article());
 
@@ -153,17 +177,7 @@ void main() {
   test('真正截断的 JSON 不会被恢复为成功译文', () async {
     const truncated =
         '{"translated_title":"标题译文","translated_html":"<p>未完成</p>';
-    _FakeResponseSpec.current = _FakeResponseSpec(
-      statusCode: 200,
-      body: jsonEncode({
-        'choices': [
-          {
-            'message': {'role': 'assistant', 'content': truncated},
-            'finish_reason': 'stop',
-          },
-        ],
-      }),
-    );
+    _FakeResponseSpec.current = _completion(truncated);
 
     final record = await TranslationService.translateArticle(_article());
 
@@ -171,19 +185,120 @@ void main() {
     expect(record.translatedContent, isNull);
   });
 
-  test('分块翻译：完成后立即重启，分块译文不丢失', () async {
-    // 超过 35KB 触发分块翻译。
-    final bigContent = '<p>${'块内容。' * 12000}</p>';
+  test('分块翻译按 UTF-8 限制单段大小，重新打开库后保留所有分块', () async {
+    // UTF-16 码元数小于 35 KiB，按字节计算超过分块阈值。
+    final text = '块内容。' * 4000;
+    final parts = ['一', '二', '三', '四'];
+    _FakeResponseSpec.queued.addAll(
+      parts.map(
+        (part) => _completion(
+          jsonEncode({
+            'translated_title': part == '一' ? '标题译文' : '忽略后续标题',
+            'translated_html': '<html>$part</html>',
+          }),
+        ),
+      ),
+    );
     final record = await TranslationService.translateArticle(
-      _article(content: bigContent),
+      _article(content: '<p>$text</p>'),
     );
     expect(record.isTranslated, isTrue);
-
-    TranslationService.resetForAccountChange();
+    final requests = _FakeResponseSpec.requestBodies;
+    expect(requests.length, greaterThan(1));
+    final sent = StringBuffer();
+    for (final request in requests) {
+      final user = jsonDecode(request)['messages'].last['content'] as String;
+      final chunk = user.split('<html>').last.split('</html>').first;
+      expect(utf8.encode(chunk).length, lessThanOrEqualTo(12 * 1024));
+      sent.write(chunk);
+    }
+    expect(sent.toString(), text);
+    final expected = '<p>${parts.join()}</p>';
+    expect(record.translatedContent, expected);
+    await _reopenTranslations();
     final reloaded = TranslationService.recordOf('entry-persist');
-    expect(reloaded, isNotNull);
-    expect(reloaded!.isTranslated, isTrue);
-    expect(reloaded.translatedContent, isNotEmpty);
+    expect(reloaded?.isTranslated, isTrue);
+    expect(reloaded?.translatedTitle, '标题译文');
+    expect(reloaded?.translatedContent, expected);
+  });
+
+  for (final (label, separator) in [
+    ('无注释', ''),
+    ('短注释', '<!-- wp -->'),
+    ('WordPress 注释', '<!-- /wp:paragraph -->\n<!-- wp:paragraph -->'),
+  ]) {
+    test('100 段长文按大小合并为 4 次翻译请求，保留 HTML（$label）', () async {
+      final paragraph = '<p>${'word ' * 76}</p>$separator';
+      final content = '<div>${paragraph * 100}</div>';
+      final record = await TranslationService.translateArticle(
+        _article(content: content),
+      );
+      expect(record.isTranslated, isTrue);
+      expect(_FakeResponseSpec.requestCount, 4);
+      final sent = <String>[];
+      for (final request in _FakeResponseSpec.requestBodies) {
+        final user = jsonDecode(request)['messages'].last['content'] as String;
+        final chunk = user.split('<html>').last.split('</html>').first;
+        expect(utf8.encode(chunk).length, lessThanOrEqualTo(12 * 1024));
+        expect(chunk, contains('<p>'));
+        sent.add(chunk);
+      }
+      expect(TranslationChunks(content).assemble(sent), content);
+    });
+  }
+
+  test('边界和超限注释本地保留，不单独翻译注释与空白', () {
+    final full = 'x' * TranslationChunks.maxBytes;
+    final content =
+        '<div><!-- 开头 -->\n$full<!-- 段间 --> \n'
+        '<!--${'中' * 5000}--> 尾段</div>';
+    final chunks = TranslationChunks(content);
+    expect(chunks.requests, [full, '尾段']);
+    expect(chunks.assemble(chunks.requests), content);
+  });
+
+  test('长标签、实体、换行和组合表情在切分与拼接后完整保留', () {
+    final content =
+        '<div class="source"><p>${'中文 &amp; 👩‍💻  é\n' * 9000}</p>'
+        '<a title="${'长' * 5000}">链接</a><br>尾段</div>';
+    final chunks = TranslationChunks(content);
+    expect(chunks.requests.length, greaterThan(2));
+    for (final chunk in chunks.requests) {
+      expect(utf8.encode(chunk).length, lessThanOrEqualTo(12 * 1024));
+      expect(chunk, isNot(contains('�')));
+      expect(chunk, isNot(endsWith('👩')));
+      expect(chunk, isNot(startsWith('💻')));
+      expect(chunk, isNot(matches(RegExp(r'&(?:a|am|amp)?$'))));
+    }
+    expect(chunks.assemble(chunks.requests), content);
+    expect(() => chunks.assemble(const []), throwsStateError);
+  });
+
+  test('超长图片标签单独留在本地，仍翻译标题并保留原图', () async {
+    final image = '<img src="data:image/png;base64,${'A' * 40000}">';
+    _FakeResponseSpec.current = _completion(
+      '{"translated_title":"译后标题","translated_html":"不应替换图片"}',
+    );
+    final record = await TranslationService.translateArticle(
+      _article(content: image),
+    );
+    final request = _FakeResponseSpec.requestBodies.single;
+    expect(request, contains('只翻译标题'));
+    expect(request, isNot(contains('data:image')));
+    expect(record.isTranslated, isTrue);
+    expect(record.translatedTitle, '译后标题');
+    expect(record.translatedContent, image);
+  });
+
+  test('只有超长标签时，空标题响应不能被记为翻译成功', () async {
+    final image = '<img src="data:image/png;base64,${'A' * 40000}">';
+    _FakeResponseSpec.current = _completion('{"translated_title":"&nbsp;"}');
+    final record = await TranslationService.translateArticle(
+      _article(content: image),
+    );
+    expect(_FakeResponseSpec.requestCount, 1);
+    expect(record.status, TranslationStatus.error);
+    expect(TranslationService.hasTranslation('entry-persist'), isFalse);
   });
 
   test('分块翻译只重试失败的分块', () async {
@@ -206,7 +321,98 @@ void main() {
     expect(_FakeResponseSpec.requestCount, translatedChunkCount + 1);
   });
 
-  test('错误态：完成后立即重启，错误状态不丢失', () async {
+  test('自动翻译无密钥不标记等待，补齐后同篇可以成功翻译', () async {
+    await FeedAutomation.translation.setEnabled('feed-1', true);
+    TranslationService.setApiKey('  ');
+    AutoTranslationWorker.enqueueIfEnabled(_article());
+    expect(TranslationService.isPending('entry-persist'), isFalse);
+    expect(AutoTranslationWorker.runningCount, 0);
+    expect(_FakeResponseSpec.requestCount, 0);
+
+    TranslationService.setApiKey('test-key');
+    final finished = AutoTranslationWorker.processingCount.stream.firstWhere(
+      (n) => n == 0,
+    );
+    AutoTranslationWorker.enqueueIfEnabled(_article());
+    await finished.timeout(const Duration(seconds: 3));
+    expect(_FakeResponseSpec.requestCount, 1);
+    expect(TranslationService.hasTranslation('entry-persist'), isTrue);
+  });
+
+  test('自动翻译退避时换号，不再重试也不写回失败状态', () async {
+    await GStorage.setting.put('auto_retry_max_count', 2);
+    _FakeResponseSpec.current = const _FakeResponseSpec(
+      statusCode: 500,
+      body: '{}',
+    );
+    TranslationService.debugRetryDelayOverride = (_) async {
+      AccountSessionGuard.invalidate();
+      TranslationService.resetForAccountChange();
+    };
+    await expectLater(
+      TranslationService.translateArticle(_article(), automatic: true),
+      throwsA(isA<StaleLlmOperation>()),
+    );
+    expect(_FakeResponseSpec.requestCount, 1);
+    expect(GStorage.translations.isEmpty, isTrue);
+    expect(TranslationService.recordOf('entry-persist'), isNull);
+  });
+
+  test('自动翻译耗尽重试后进入任务中心错误列表，再次失败仍可手动重试', () async {
+    await GStorage.setting.put('auto_retry_max_count', 1);
+    await FeedAutomation.translation.setEnabled('feed-1', true);
+    _FakeResponseSpec.current = const _FakeResponseSpec(
+      statusCode: 500,
+      body: '{}',
+    );
+    final finished = AutoTranslationWorker.processingCount.stream.firstWhere(
+      (n) => n == 0,
+    );
+    AutoTranslationWorker.enqueueIfEnabled(_article());
+    expect(TranslationService.isPending('entry-persist'), isTrue);
+    await finished.timeout(const Duration(seconds: 3));
+    expect(_FakeResponseSpec.requestCount, 2);
+    expect(
+      TranslationService.recordsByStatus(TranslationStatus.error),
+      contains('entry-persist'),
+    );
+    expect(
+      (await TranslationService.translateArticle(_article())).status,
+      TranslationStatus.error,
+    );
+    await _reopenTranslations();
+    expect(
+      TranslationService.recordsByStatus(TranslationStatus.error),
+      contains('entry-persist'),
+    );
+    _FakeResponseSpec.current = const _FakeResponseSpec(
+      statusCode: 200,
+      body: _successBody,
+    );
+    expect(
+      (await TranslationService.translateArticle(_article())).isTranslated,
+      isTrue,
+    );
+    expect(TranslationService.countByStatus(TranslationStatus.error), 0);
+  });
+
+  test('重新翻译失败时保留此前已完成的译文', () async {
+    final first = await TranslationService.translateArticle(_article());
+    expect(first.isTranslated, isTrue);
+    _FakeResponseSpec.current = const _FakeResponseSpec(
+      statusCode: 500,
+      body: '{}',
+    );
+    final failure = await TranslationService.translateArticle(_article());
+    expect(failure.status, TranslationStatus.error);
+    await _reopenTranslations();
+    final stored = TranslationService.recordOf('entry-persist');
+    expect(stored?.status, TranslationStatus.done);
+    expect(stored?.translatedContent, first.translatedContent);
+    expect(stored?.errorMessage, failure.errorMessage);
+  });
+
+  test('错误态：重新打开数据库，错误状态不丢失', () async {
     _FakeResponseSpec.current = const _FakeResponseSpec(
       statusCode: 500,
       body: '{"error":"boom"}',
@@ -215,7 +421,7 @@ void main() {
     final record = await TranslationService.translateArticle(_article());
     expect(record.status, TranslationStatus.error);
 
-    TranslationService.resetForAccountChange();
+    await _reopenTranslations();
     final reloaded = TranslationService.recordOf('entry-persist');
     expect(reloaded, isNotNull);
     expect(reloaded!.status, TranslationStatus.error);
@@ -238,20 +444,37 @@ void main() {
     expect(record.status, TranslationStatus.error);
     expect(record.errorMessage, LlmFailurePolicy.contentRiskMessage);
 
-    TranslationService.resetForAccountChange();
+    await _reopenTranslations();
     final reloaded = TranslationService.recordOf('entry-persist');
     expect(reloaded?.status, TranslationStatus.error);
     expect(reloaded?.errorMessage, LlmFailurePolicy.contentRiskMessage);
   });
 
-  test('pending 只存在内存中，重启后不恢复', () async {
+  test('pending 只存在内存中，重新打开数据库后不恢复', () async {
     TranslationService.markPending('entry-pending');
     expect(TranslationService.isPending('entry-pending'), isTrue);
 
-    TranslationService.resetForAccountChange();
+    await _reopenTranslations();
     expect(TranslationService.isPending('entry-pending'), isFalse);
     expect(TranslationService.recordOf('entry-pending'), isNull);
   });
+}
+
+class _DelayedWriteBox implements Box<dynamic> {
+  _DelayedWriteBox(this.box);
+  final Box<dynamic> box;
+  final started = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<void> put(dynamic key, dynamic value) async {
+    started.complete();
+    await release.future;
+    await box.put(key, value);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 // ─── 内存级 Fake HttpClient（不产生真实网络请求） ────────────────
@@ -278,29 +501,14 @@ class _FakeHttpOverrides extends HttpOverrides {
 
 class _FakeHttpClient implements HttpClient {
   @override
-  bool autoUncompress = true;
-
-  @override
   Duration? connectionTimeout;
 
   @override
   Duration idleTimeout = const Duration(seconds: 15);
 
   @override
-  int? maxConnectionsPerHost;
-
-  @override
-  String? userAgent;
-
-  @override
-  Future<HttpClientRequest> postUrl(Uri url) async => _FakeRequest(this);
-
-  @override
-  Future<HttpClientRequest> getUrl(Uri url) async => _FakeRequest(this);
-
-  @override
   Future<HttpClientRequest> openUrl(String method, Uri url) async =>
-      _FakeRequest(this);
+      _FakeRequest();
 
   @override
   Future<void> close({bool force = false}) async {}
@@ -314,11 +522,8 @@ class _FakeHttpClient implements HttpClient {
 }
 
 class _FakeRequest implements HttpClientRequest {
-  final _FakeHttpClient client;
   final HttpHeaders _headers = _FakeHeaders();
   final BytesBuilder _body = BytesBuilder();
-
-  _FakeRequest(this.client);
 
   @override
   bool followRedirects = false;
@@ -331,22 +536,6 @@ class _FakeRequest implements HttpClientRequest {
 
   @override
   HttpHeaders get headers => _headers;
-
-  @override
-  void write(Object? object) => _body.add(utf8.encode(object.toString()));
-
-  @override
-  void writeAll(Iterable<Object?> objects, [String separator = '']) {
-    var first = true;
-    for (final object in objects) {
-      if (!first && separator.isNotEmpty) write(separator);
-      write(object);
-      first = false;
-    }
-  }
-
-  @override
-  void add(List<int> data) => _body.add(data);
 
   @override
   Future<void> addStream(Stream<List<int>> stream) async {
@@ -378,19 +567,8 @@ class _FakeHeaders implements HttpHeaders {
   final Map<String, List<String>> _values = {};
 
   @override
-  void add(String name, Object value, {bool preserveHeaderCase = false}) {
-    _values.putIfAbsent(name.toLowerCase(), () => []).add(value.toString());
-  }
-
-  @override
   void set(String name, Object value, {bool preserveHeaderCase = false}) {
     _values[name.toLowerCase()] = [value.toString()];
-  }
-
-  @override
-  String? value(String name) {
-    final values = _values[name.toLowerCase()];
-    return values == null || values.isEmpty ? null : values.first;
   }
 
   @override
@@ -417,9 +595,6 @@ class _FakeResponse extends Stream<List<int>> implements HttpClientResponse {
   }
 
   @override
-  int get contentLength => body.length;
-
-  @override
   HttpHeaders get headers =>
       _FakeHeaders()
         ..set(HttpHeaders.contentTypeHeader, 'application/json; charset=utf-8');
@@ -428,17 +603,10 @@ class _FakeResponse extends Stream<List<int>> implements HttpClientResponse {
   bool get isRedirect => false;
 
   @override
-  bool get persistentConnection => true;
-
-  @override
-  String get reasonPhrase => statusCode == 200 ? 'OK' : 'Error';
-
-  @override
   List<RedirectInfo> get redirects => const [];
 
   @override
-  HttpClientResponseCompressionState get compressionState =>
-      HttpClientResponseCompressionState.notCompressed;
+  String get reasonPhrase => statusCode == 200 ? 'OK' : 'Error';
 
   @override
   StreamSubscription<List<int>> listen(

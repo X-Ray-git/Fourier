@@ -11,7 +11,9 @@ import '../utils/storage.dart';
 import 'account_session_guard.dart';
 import 'article_relation_service.dart';
 import 'article_relation_prompt_service.dart';
+import 'llm_client.dart';
 import 'llm_config.dart';
+import 'llm_operation.dart';
 import 'llm_usage_ledger.dart';
 
 class ArticleRelationApiResult {
@@ -38,19 +40,11 @@ class ArticleRelationApiResult {
 /// 原样保留，历史窗口也不推进；用户可在任务中心重试。
 abstract final class ArticleRelationWorker {
   static const int _truncatedRetryMaxTokens = 65536;
-  static const Duration _timeout = Duration(seconds: 300);
   static const int _maxAttempts = 3;
   static String get promptVersion =>
       'relation-v5@${ArticleRelationPromptService.promptFingerprint}';
 
-  static final Dio _dio = Dio(
-    BaseOptions(
-      baseUrl: 'https://api.deepseek.com',
-      connectTimeout: _timeout,
-      receiveTimeout: _timeout,
-      sendTimeout: _timeout,
-    ),
-  );
+  static final _client = LlmClient();
 
   static final processingCount = 0.obs;
   static final currentNewCount = 0.obs;
@@ -131,13 +125,23 @@ abstract final class ArticleRelationWorker {
   }
 
   static void schedule({required bool flushPartial}) {
-    if (!ArticleRelationService.isEnabled || _retryRequired) return;
+    if (AccountSessionGuard.isTransitioning ||
+        !ArticleRelationService.isEnabled ||
+        _retryRequired) {
+      return;
+    }
     _flushPartialRequested = _flushPartialRequested || flushPartial;
     if (_running || _scheduled) return;
+    final generation = _generation;
+    final operation = LlmOperation(
+      isActive: () =>
+          generation == _generation && ArticleRelationService.isEnabled,
+    );
     _scheduled = true;
     scheduleMicrotask(() {
+      if (generation != _generation) return;
       _scheduled = false;
-      unawaited(_pump());
+      if (operation.isCurrent) unawaited(_pump(operation));
     });
   }
 
@@ -148,25 +152,26 @@ abstract final class ArticleRelationWorker {
     schedule(flushPartial: true);
   }
 
-  static Future<void> _pump() async {
+  static Future<void> _pump(LlmOperation operation) async {
     if (_running) return;
     _running = true;
     final generation = _generation;
     var flushPartial = false;
     try {
-      while (generation == _generation && ArticleRelationService.isEnabled) {
+      while (operation.isCurrent) {
         flushPartial = flushPartial || _flushPartialRequested;
         _flushPartialRequested = false;
         final input = await ArticleRelationService.prepareNextBatch(
           flushPartial: flushPartial,
+          operation: operation,
         );
-        if (input == null) break;
+        if (input == null || !operation.isCurrent) break;
         // 空闲通知跨满批保留，直到真正取出尾批；不延伸到尾批运行期间新增的摘要。
         flushPartial =
             flushPartial &&
             input.newNodes.length == ArticleRelationService.batchSize;
-        final ok = await _runBatch(input, generation);
-        if (!ok) break;
+        final ok = await _runBatch(input, operation);
+        if (!ok || !operation.isCurrent) break;
         // 满批连续处理；不足一批时需要本轮保留的空闲通知或新通知。
         if (ArticleRelationService.pendingCount >=
             ArticleRelationService.batchSize) {
@@ -176,21 +181,22 @@ abstract final class ArticleRelationWorker {
         break;
       }
     } finally {
-      _running = false;
-      processingCount.value = 0;
-      currentNewCount.value = 0;
-      currentHistoryCount.value = 0;
-      if (_flushPartialRequested) {
-        schedule(flushPartial: true);
+      if (generation == _generation) {
+        _running = false;
+        processingCount.value = 0;
+        currentNewCount.value = 0;
+        currentHistoryCount.value = 0;
+        if (operation.isCurrent && _flushPartialRequested) {
+          schedule(flushPartial: true);
+        }
       }
     }
   }
 
   static Future<bool> _runBatch(
     ArticleRelationBatchInput input,
-    int generation,
+    LlmOperation operation,
   ) async {
-    final accountRevision = AccountSessionGuard.revision;
     final startedAt = DateTime.now().millisecondsSinceEpoch;
     final config = LlmConfig.loadRelation();
     processingCount.value = 1;
@@ -198,24 +204,57 @@ abstract final class ArticleRelationWorker {
     currentHistoryCount.value = input.historyNodes.length;
     lastError.value = null;
 
-    await _saveBatch(
-      ArticleRelationBatchRecord(
+    final batchPromptVersion = promptVersion;
+    final newIds = input.newNodes.map((node) => node.articleId).toList();
+    final historyIds = input.historyNodes
+        .map((node) => node.articleId)
+        .toList();
+    Future<void> save(
+      String status, {
+      String? error,
+      ArticleRelationApiResult? result,
+    }) {
+      final completedAt = status == 'running'
+          ? null
+          : DateTime.now().millisecondsSinceEpoch;
+      final record = ArticleRelationBatchRecord(
         id: input.id,
-        status: 'running',
-        newArticleIds: input.newNodes.map((node) => node.articleId).toList(),
-        historyArticleIds: input.historyNodes
-            .map((node) => node.articleId)
-            .toList(),
+        status: status,
+        newArticleIds: newIds,
+        historyArticleIds: historyIds,
         model: config.model,
-        promptVersion: promptVersion,
+        promptVersion: batchPromptVersion,
         schemaVersion: ArticleRelationService.schemaVersion,
         startedAt: startedAt,
-      ),
-    );
+        completedAt: completedAt,
+        durationMs: completedAt == null ? 0 : completedAt - startedAt,
+        error: error,
+        groupCount: result?.groups.length ?? 0,
+        promptTokens: result?.promptTokens ?? 0,
+        completionTokens: result?.completionTokens ?? 0,
+        cacheHitTokens: result?.cacheHitTokens ?? 0,
+        cacheMissTokens: result?.cacheMissTokens ?? 0,
+        totalTokens: result?.totalTokens ?? 0,
+      );
+      return GStorage.relationBatches.put(record.id, record.toJson());
+    }
 
+    Future<bool> superseded() async {
+      // 仅当原尾批未真正提交时，保留本次扫尾请求供新版摘要使用。
+      if (newIds.length < ArticleRelationService.batchSize) {
+        _flushPartialRequested = true;
+      }
+      await save('superseded');
+      return true;
+    }
+
+    await save('running');
     Object? finalError;
     var expandOutputBudget = false;
     for (var attempt = 1; attempt <= _maxAttempts; attempt++) {
+      if (!operation.isCurrent) return false;
+      // 等待期间同一篇文章可能重新生成摘要。放弃旧输入，由下一轮取新版。
+      if (!ArticleRelationService.isBatchCurrent(input)) return superseded();
       try {
         final override = debugRequestOverride;
         final result = override == null
@@ -228,77 +267,35 @@ abstract final class ArticleRelationWorker {
                 attempt,
               )
             : await override(input);
-        if (generation != _generation ||
-            !ArticleRelationService.isEnabled ||
-            !AccountSessionGuard.isCurrent(accountRevision)) {
-          return false;
-        }
+        if (!operation.isCurrent) return false;
         final committed = await ArticleRelationService.completeBatch(
           input,
           result.groups,
+          operation: operation,
         );
-        if (!committed) return false;
-        final completedAt = DateTime.now().millisecondsSinceEpoch;
-        await _saveBatch(
-          ArticleRelationBatchRecord(
-            id: input.id,
-            status: 'done',
-            newArticleIds: input.newNodes
-                .map((node) => node.articleId)
-                .toList(),
-            historyArticleIds: input.historyNodes
-                .map((node) => node.articleId)
-                .toList(),
-            model: config.model,
-            promptVersion: promptVersion,
-            schemaVersion: ArticleRelationService.schemaVersion,
-            startedAt: startedAt,
-            completedAt: completedAt,
-            groupCount: result.groups.length,
-            promptTokens: result.promptTokens,
-            completionTokens: result.completionTokens,
-            cacheHitTokens: result.cacheHitTokens,
-            cacheMissTokens: result.cacheMissTokens,
-            totalTokens: result.totalTokens,
-            durationMs: completedAt - startedAt,
-          ),
-        );
+        if (!operation.isCurrent) return false;
+        if (!committed) return await superseded();
+        await save('done', result: result);
+        if (!operation.isCurrent) return false;
         completedThisSession.value++;
         return true;
       } catch (error) {
+        if (!operation.isCurrent) return false;
+        if (!ArticleRelationService.isBatchCurrent(input)) return superseded();
         finalError = error;
         if (error is _TruncatedRelationResponse) {
           expandOutputBudget = true;
         }
-        if (attempt < _maxAttempts && generation == _generation) {
+        if (attempt < _maxAttempts) {
           await Future<void>.delayed(Duration(seconds: attempt));
         }
       }
     }
 
-    if (generation != _generation ||
-        !AccountSessionGuard.isCurrent(accountRevision)) {
-      return false;
-    }
+    if (!operation.isCurrent) return false;
     final message = _errorMessage(finalError);
-    final completedAt = DateTime.now().millisecondsSinceEpoch;
-    await _saveBatch(
-      ArticleRelationBatchRecord(
-        id: input.id,
-        status: 'failed',
-        newArticleIds: input.newNodes.map((node) => node.articleId).toList(),
-        historyArticleIds: input.historyNodes
-            .map((node) => node.articleId)
-            .toList(),
-        model: config.model,
-        promptVersion: promptVersion,
-        schemaVersion: ArticleRelationService.schemaVersion,
-        startedAt: startedAt,
-        completedAt: completedAt,
-        error: message,
-        durationMs: completedAt - startedAt,
-      ),
-    );
+    await save('failed', error: message);
+    if (!operation.isCurrent) return false;
     failedThisSession.value++;
     _retryRequired = true;
     _flushPartialRequested = false;
@@ -328,30 +325,16 @@ abstract final class ArticleRelationWorker {
       attempt: attempt,
     );
     try {
-      final response = await _dio.post(
-        '/chat/completions',
-        options: Options(
-          headers: {
-            'Authorization': 'Bearer $apiKey',
-            'Content-Type': 'application/json',
-          },
-        ),
-        data: {
-          'messages': [
-            {'role': 'system', 'content': prompt},
-            {'role': 'user', 'content': jsonEncode(buildUserPayload(input))},
-          ],
-          'response_format': {'type': 'json_object'},
-          'stream': false,
-          ...config.toRequestBody(),
-        },
-      );
-      await trace.recordResponse(
-        response.data,
-        httpStatus: response.statusCode,
+      final data = await _client.send(
+        trace: trace,
+        apiKey: apiKey,
+        messages: [
+          {'role': 'system', 'content': prompt},
+          {'role': 'user', 'content': jsonEncode(buildUserPayload(input))},
+        ],
       );
       final result = parseResponse(
-        response.data,
+        data,
         labels,
         newLabels: newLabels,
         relationGroups: input.relationGroups,
@@ -368,7 +351,7 @@ abstract final class ArticleRelationWorker {
   static ArticleRelationApiResult parseResponse(
     dynamic responseData,
     Map<String, ArticleRelationNode> labels, {
-    Set<String>? newLabels,
+    required Set<String> newLabels,
     List<ArticleRelationGroup> relationGroups = const [],
   }) {
     if (responseData is! Map) {
@@ -391,7 +374,7 @@ abstract final class ArticleRelationWorker {
     if (content == null || content.isEmpty) {
       throw const FormatException('关系响应内容为空');
     }
-    final parsed = jsonDecode(_normalizeJson(content));
+    final parsed = jsonDecode(normalizeLlmJson(content));
     if (parsed is! Map<String, dynamic>) {
       throw const FormatException('关系响应根节点格式错误');
     }
@@ -424,9 +407,7 @@ abstract final class ArticleRelationWorker {
         continue;
       }
       if (memberLabels.length < (joining ? 1 : 2) ||
-          !memberLabels.any(
-            (label) => newLabels?.contains(label) ?? label.startsWith('N'),
-          )) {
+          !memberLabels.any(newLabels.contains)) {
         continue;
       }
       final rawTopic = raw['topic'];
@@ -545,22 +526,6 @@ abstract final class ArticleRelationWorker {
     };
   }
 
-  static String _normalizeJson(String raw) {
-    var value = raw.trim();
-    if (value.startsWith('```')) {
-      value = value.replaceFirst(RegExp(r'^```(?:json)?\s*'), '');
-      value = value.replaceFirst(RegExp(r'\s*```$'), '');
-    }
-    final first = value.indexOf('{');
-    final last = value.lastIndexOf('}');
-    if (first >= 0 && last > first) return value.substring(first, last + 1);
-    return value;
-  }
-
-  static Future<void> _saveBatch(ArticleRelationBatchRecord record) {
-    return GStorage.relationBatches.put(record.id, record.toJson());
-  }
-
   static ArticleRelationBatchRecord? _latestFailedPendingBatch() {
     ArticleRelationBatchRecord? latest;
     for (final value in GStorage.relationBatches.values) {
@@ -590,6 +555,7 @@ abstract final class ArticleRelationWorker {
 
   static void cancelProcessing() {
     _generation++;
+    _running = false;
     _scheduled = false;
     _flushPartialRequested = false;
     _retryRequired = false;

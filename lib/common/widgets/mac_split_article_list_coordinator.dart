@@ -13,14 +13,11 @@ typedef ArticleRevealCallback = void Function(String entryId);
 /// removal lifecycle state, stable item keys, and the final reveal request.
 class MacSplitArticleListCoordinator {
   MacSplitArticleListCoordinator({
-    required ArticleListReader articles,
-    required SelectedArticleReader selectedArticle,
-    required SelectedArticleWriter setSelectedArticle,
-    required ArticleRevealCallback revealArticle,
-  }) : _articles = articles,
-       _selectedArticle = selectedArticle,
-       _setSelectedArticle = setSelectedArticle,
-       _revealArticle = revealArticle;
+    required this._articles,
+    required this._selectedArticle,
+    required this._setSelectedArticle,
+    required this._revealArticle,
+  });
 
   final ArticleListReader _articles;
   final SelectedArticleReader _selectedArticle;

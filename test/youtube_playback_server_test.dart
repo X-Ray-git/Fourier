@@ -7,13 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 /// flutter_test's binding replaces every HttpClient with a 400-returning mock.
 /// The loopback server tests need real sockets, so they run inside a zone
 /// whose HttpOverrides produce genuine clients.
-class _RealHttpOverrides extends HttpOverrides {
-  // Deliberately overridden: flutter_test's binding mock must not be used.
-  @override
-  // ignore: unnecessary_overrides
-  HttpClient createHttpClient(SecurityContext? context) =>
-      super.createHttpClient(context);
-}
+class _RealHttpOverrides extends HttpOverrides {}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

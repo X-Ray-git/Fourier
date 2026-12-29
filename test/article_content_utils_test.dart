@@ -473,13 +473,16 @@ void main() {
     const raw = '''
 <p><img class="rounded-full" alt="Demo avatar"
         src="https://example.com/avatar.png"></p>
+<p><img alt="Demo avatar" src="https://example.com/avatars/chart.png"></p>
+<p><img class="rounded-full" src="//example.com/avatars/chart-2.png"></p>
+<p><img alt="Demo avatar" src="/avatars/chart-3.png"></p>
 ''';
 
     final fragment = html_parser.parseFragment(
-      ArticleContentUtils.normalizeHtml(raw),
+      ArticleContentUtils.normalizeHtml(raw, sourceUrl: 'https://example.com/'),
     );
 
-    expect(fragment.querySelector('img'), isNotNull);
+    expect(fragment.querySelectorAll('img'), hasLength(4));
   });
 
   test('normalizeHtml keeps non-avatar images from the avatar CDN', () {
@@ -544,6 +547,24 @@ void main() {
     expect(RegExp(r'<a[^>]*>\s*<a').hasMatch(normalized), isFalse);
   });
 
+  test('standalone mixed-case URL schemes are recognized in prose only', () {
+    final fragment = html_parser.parseFragment(
+      ArticleContentUtils.normalizeHtml('''
+<p>&lt;API&gt; HTTPS://example.com/path?a=1&amp;b=2</p>
+<p>HtTp://example.com/other</p>
+<code>HTTPS://example.com/code</code>
+<a href="#existing">HTTPS://example.com/linked</a>
+'''),
+    );
+
+    expect(fragment.querySelectorAll('a').map((a) => a.attributes['href']), [
+      'HTTPS://example.com/path?a=1&b=2',
+      'HtTp://example.com/other',
+      '#existing',
+    ]);
+    expect(fragment.text, contains('<API>'));
+  });
+
   test('normalizeHtml removes only truly hidden opacity values', () {
     const raw = '''
 <p style="opacity: 0.8">半透明但可见</p>
@@ -555,7 +576,6 @@ void main() {
 
     expect(normalized, contains('半透明但可见'));
     expect(normalized, isNot(contains('完全透明')));
-    expect(normalized, isNot(contains('仍然完全透明')));
   });
 
   test('normalizeHtml keeps escaped top-level markup as text', () {
@@ -835,6 +855,81 @@ void main() {
       expect(tables.single.querySelectorAll('th'), hasLength(2));
     },
   );
+
+  test('readability extracts direct div prose without the page wrapper', () {
+    final document = html_parser.parse('''
+<div class="shell">
+  <div class="menu">Browse our collections, including the latest posts and special features.</div>
+  <div id="story">
+    <div>The first paragraph contains substantial prose and <a href="#note">a note</a>.</div>
+    <div>第二段也是一段直接写在网页容器中的正文，应该与第一段一同提取。</div>
+  </div>
+  <div>Other sections</div>
+</div>
+''');
+
+    final content = ArticleContentUtils.getReadabilityContent(document);
+
+    expect(content?.id, 'story');
+    expect(content!.querySelector('a')?.attributes['href'], '#note');
+    expect(content.text, contains('第二段'));
+    expect(content.text, isNot(contains('Browse')));
+  });
+
+  test('readability selects one div without promoting it to body', () {
+    final document = html_parser.parse('''
+<div>News | Search | Support | Products | Sign in</div>
+<div id="essay">This is a complete paragraph of prose with no enclosing article element.</div>
+''');
+    expect(ArticleContentUtils.getReadabilityContent(document)?.id, 'essay');
+  });
+
+  test('div fallback rejects navigation, links, hidden text and sidebars', () {
+    const sentence = 'Explore the latest releases, news, events and downloads.';
+    final document = html_parser.parse('''
+<div>News | Search | Support | Products | Sign in</div>
+<div role="navigation"><div>$sentence</div></div>
+<div class="site-nav">$sentence</div>
+<div class="sidebar"><div>$sentence</div></div>
+<div style="display: none">$sentence</div>
+<div><a href="/news">$sentence</a></div>
+''');
+    expect(ArticleContentUtils.getReadabilityContent(document), isNull);
+  });
+
+  test('readability ignores dialogs and notice descendants before scoring', () {
+    const notice = 'Please review our policies before continuing to this site.';
+    final document = html_parser.parse('''
+<dialog><p>$notice</p></dialog>
+<section role="dialog"><div>$notice</div></section>
+<div role="alertdialog">$notice</div>
+<div aria-modal="true"><p>$notice</p></div>
+<section id="cookieConsent"><div>$notice</div></section>
+<div id="cookie-consent-banner">$notice</div>
+<div class="sticky cookie-banner active"><p>$notice</p></div>
+<div class="login-modal"><div>$notice</div><div>$notice</div></div>
+<div id="sign-in-prompt">$notice</div>
+''');
+    expect(ArticleContentUtils.getReadabilityContent(document), isNull);
+  });
+
+  test('ordinary prose about cookies and login survives notice removal', () {
+    final document = html_parser.parse('''
+<div class="cookie-banner-visible">
+  <div id="story" class="login-article">How cookies support login across multiple pages.</div>
+  <div class="cookie-notice">Please accept our use of cookies before continuing to this website.</div>
+</div>
+''');
+    expect(ArticleContentUtils.getReadabilityContent(document)?.id, 'story');
+  });
+
+  test('ordinary paragraph scoring takes precedence over direct div prose', () {
+    final document = html_parser.parse('''
+<div id="story"><p>This paragraph is long enough for normal extraction.</p></div>
+<div>Here is much more text in a generic container. It should never outrank the real paragraph.</div>
+''');
+    expect(ArticleContentUtils.getReadabilityContent(document)?.id, 'story');
+  });
 
   test(
     'readability keeps supported video embeds and removes other iframes',

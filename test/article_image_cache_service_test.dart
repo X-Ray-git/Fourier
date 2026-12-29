@@ -1,4 +1,5 @@
 import 'package:fourier/services/article_image_cache_service.dart';
+import 'package:fourier/services/article_image_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -42,7 +43,7 @@ void main() {
         {'articleId': 'entry', 'imageUrl': 'https://example.com/static.webp'},
       ]);
       expect(
-        ArticleImageCacheService.isLikelyAnimatedImage(
+        ArticleImageService.isLikelyAnimatedImage(
           'https://example.com/image?id=2&wx_fmt=gif',
         ),
         isTrue,
@@ -65,7 +66,7 @@ void main() {
         {'articleId': 'entry', 'imageUrl': 'https://example.com/static.png'},
       ]);
       expect(ArticleImageCacheService.isBackgroundPrefetchable(proxy), isFalse);
-      expect(ArticleImageCacheService.isLikelyAnimatedImage(proxy), isTrue);
+      expect(ArticleImageService.isLikelyAnimatedImage(proxy), isTrue);
     });
 
     test('resolves relative images before building the prefetch plan', () {

@@ -22,6 +22,7 @@ import '../../common/widgets/article_relation_topics.dart';
 import '../../common/constants/constants.dart';
 import '../../common/widgets/feedback_toast.dart';
 import '../../common/widgets/app_glass.dart';
+import '../../common/widgets/app_glass_selection_button.dart';
 import '../../common/widgets/diagnostic_activity_marker.dart';
 import '../../common/widgets/macos_window_drag_area.dart';
 import '../../common/widgets/mobile_blur_app_bar.dart';
@@ -34,6 +35,7 @@ import '../../services/article_image_cache_service.dart';
 import '../../services/article_markdown_export_service.dart';
 import '../../services/article_relation_service.dart';
 import '../../services/local_article_db_service.dart';
+import '../../services/mac_article_shortcut_service.dart';
 import '../../services/macos_app_menu_service.dart';
 import '../../services/analysis_event_ledger.dart';
 import '../../services/android_haptics_service.dart';
@@ -79,7 +81,6 @@ class ArticleController extends GetxController {
   final isTranslated = false.obs;
   final translationContent = ''.obs;
   final isTranslating = false.obs;
-  final summaryText = ''.obs;
   final isSummarized = false.obs;
   final isSummarizing = false.obs;
   final showSummary = true.obs;
@@ -87,6 +88,7 @@ class ArticleController extends GetxController {
   final isFetchingContent = false.obs;
   final isParsingContent = false.obs;
   Worker? _translationRecordWorker;
+  Worker? _summaryRecordWorker;
   StreamSubscription<BoxEvent>? _persistedContentSubscription;
   String _sourceContent = '';
   String _translationSourceContent = '';
@@ -130,9 +132,23 @@ class ArticleController extends GetxController {
   @override
   void onInit() {
     super.onInit();
+    final lifecycleGeneration = _lifecycleGeneration;
+    final accountRevision = AccountSessionGuard.revision;
+    _summaryRecordWorker = ever(SummaryService.versionFor(article.entryId), (
+      _,
+    ) {
+      if (_isUiCurrent(lifecycleGeneration, accountRevision)) {
+        _refreshSummaryFromService();
+      }
+    });
+    _refreshSummaryFromService();
     _translationRecordWorker = ever(
       TranslationService.versionFor(article.entryId),
-      (_) => _refreshTranslationFromService(),
+      (_) {
+        if (_isUiCurrent(lifecycleGeneration, accountRevision)) {
+          unawaited(_refreshTranslationFromService());
+        }
+      },
     );
     isRead.value =
         LocalArticleDbService.readOverrideOf(article.entryId) ?? article.isRead;
@@ -141,18 +157,14 @@ class ArticleController extends GetxController {
     if (article.category == 'inbox' && initialContent.trim().isEmpty) {
       isFetchingContent.value = true;
       _fetchInboxContent();
-    } else if (initialContent.trim().isNotEmpty) {
-      _initContent();
     } else {
       _initContent();
-      isFetchingContent.value = true;
-      if (article.url.isNotEmpty) {
+      if (initialContent.trim().isEmpty && article.url.trim().isNotEmpty) {
+        isFetchingContent.value = true;
         fetchReadabilityContent();
       }
     }
 
-    final lifecycleGeneration = _lifecycleGeneration;
-    final accountRevision = AccountSessionGuard.revision;
     _persistedContentSubscription = GStorage.articleDb
         .watch(key: article.entryId)
         .listen((event) {
@@ -179,6 +191,7 @@ class ArticleController extends GetxController {
     _lifecycleGeneration++;
     _contentGeneration++;
     _translationRecordWorker?.dispose();
+    _summaryRecordWorker?.dispose();
     unawaited(_persistedContentSubscription?.cancel());
     super.onClose();
   }
@@ -263,20 +276,14 @@ class ArticleController extends GetxController {
       ArticleImageCacheService.prioritizeArticle(entryId, imageUrls);
       chunks.value = result.chunks;
 
-      if (hasTranslation) {
+      // 正文和译文独立更新。解析期间译文可能已经删除或替换。
+      if (hasTranslation &&
+          TranslationService.translatedContentFor(entryId) == tContent) {
         _translationSourceContent = tContent;
         isTranslated.value = true;
         translationContent.value = result.normalizedTranslation;
-        if (result.translatedChunks.isNotEmpty) {
-          translatedChunks.value = result.translatedChunks;
-        }
+        translatedChunks.value = result.translatedChunks;
         if (!preserveDisplayChoices) showTranslation.value = true;
-      }
-
-      if (SummaryService.hasSummary(entryId)) {
-        isSummarized.value = true;
-        summaryText.value = SummaryService.summaryFor(entryId) ?? '';
-        if (!preserveDisplayChoices) showSummary.value = true;
       }
     } finally {
       if (_isUiCurrent(lifecycleGeneration, accountRevision) &&
@@ -285,6 +292,18 @@ class ArticleController extends GetxController {
       }
     }
   }
+
+  void _refreshSummaryFromService() {
+    final record = SummaryService.recordOf(article.entryId);
+    isSummarized.value =
+        record != null &&
+        (record.summaryText?.trim().isNotEmpty ?? false) &&
+        (record.isSummarized || record.isPending);
+  }
+
+  bool get summaryPending =>
+      isSummarizing.value ||
+      (SummaryService.recordOf(article.entryId)?.isPending ?? false);
 
   Future<void> _refreshTranslationFromService() async {
     final lifecycleGeneration = _lifecycleGeneration;
@@ -347,9 +366,6 @@ class ArticleController extends GetxController {
       _persistFetchedContent(result.response);
       if (_isUiCurrent(lifecycleGeneration, accountRevision)) {
         await _initContent(overrideContent: result.response);
-        if (_isUiCurrent(lifecycleGeneration, accountRevision)) {
-          update(); // 通知 UI 重建
-        }
       }
     }
     if (_isUiCurrent(lifecycleGeneration, accountRevision)) {
@@ -439,7 +455,6 @@ class ArticleController extends GetxController {
         shouldSend: current,
       ),
       successMsg: showSuccess ? '已标记已读' : null,
-      maxRetries: 5,
       lifecycleGeneration: lifecycleGeneration,
       accountRevision: accountRevision,
       shouldContinue: current,
@@ -505,7 +520,6 @@ class ArticleController extends GetxController {
         shouldSend: current,
       ),
       successMsg: '已恢复未读',
-      maxRetries: 5,
       lifecycleGeneration: lifecycleGeneration,
       accountRevision: accountRevision,
       shouldContinue: current,
@@ -620,7 +634,6 @@ class ArticleController extends GetxController {
         );
         translationContent.value = normalizedTranslation;
         isTranslated.value = true;
-        // 同步解析译文的块
         final tChunks = HtmlChunkParser.parseSync(
           normalizedTranslation,
           sourceUrl: article.url,
@@ -660,8 +673,7 @@ class ArticleController extends GetxController {
       if (!_isUiCurrent(lifecycleGeneration, accountRevision)) return;
 
       if (record.summaryText != null && record.summaryText!.isNotEmpty) {
-        summaryText.value = record.summaryText!;
-        isSummarized.value = true;
+        _refreshSummaryFromService();
         showSummary.value = true;
         AppFeedback.success('摘要完成', '已生成文章摘要');
       } else {
@@ -678,19 +690,9 @@ class ArticleController extends GetxController {
     }
   }
 
-  void toggleTranslationDisplay() {
-    if (!isTranslated.value) return;
-    showTranslation.toggle();
-  }
-
   Future<void> openInBrowser() async {
     if (article.url.isEmpty) return;
     await ExternalLinkService.openUrlWithFeedback(article.url);
-  }
-
-  Future<void> openLink(String? url) async {
-    if (url == null || url.isEmpty) return;
-    await ExternalLinkService.openUrlWithFeedback(url);
   }
 
   Future<void> openSource() async {
@@ -737,8 +739,6 @@ class _ArticleRouteRequest {
     this.origin = ArticleOpenOrigin.standard,
   });
 
-  bool get hasSequence => sequence != null && sequence!.length > 1;
-
   static _ArticleRouteRequest fromArguments(dynamic arguments) {
     if (arguments is ArticleModel) {
       return _ArticleRouteRequest(article: arguments);
@@ -750,7 +750,9 @@ class _ArticleRouteRequest {
       final index = arguments['index'];
       final origin = arguments['origin'];
       if (article is ArticleModel) {
-        final items = sequence is List<ArticleModel> ? sequence : null;
+        final items = sequence is List<ArticleModel> && sequence.isNotEmpty
+            ? sequence
+            : null;
         final safeIndex = index is int && index >= 0
             ? index.clamp(0, (items?.length ?? 1) - 1).toInt()
             : 0;
@@ -998,7 +1000,6 @@ class _ArticlePageViewState extends State<ArticlePageView> {
   late final FocusNode _focusNode;
   final GlobalKey _articleTitleKey = GlobalKey();
 
-  // 1. 改为使用 ValueNotifier 以实现局部刷新
   final ValueNotifier<double> _scrollProgress = ValueNotifier(0.0);
   final ValueNotifier<double> _headerCollapseProgress = ValueNotifier(0.0);
   final ValueNotifier<String?> _hoveredUrl = ValueNotifier<String?>(null);
@@ -1038,6 +1039,7 @@ class _ArticlePageViewState extends State<ArticlePageView> {
         controller.isSummarized,
         controller.showSummary,
         controller.isSummarizing,
+        SummaryService.versionFor(widget.article.entryId),
       ], (_) => MacOSAppMenuService.instance.notifyChanged());
     }
     _scrollController = ScrollController();
@@ -1236,13 +1238,13 @@ class _ArticlePageViewState extends State<ArticlePageView> {
           return controller.showTranslation.value ? '隐藏译文' : '显示译文';
         },
         performSummaryAction: () {
-          if (controller.isSummarizing.value) return null;
+          if (controller.summaryPending) return null;
           return controller.isSummarized.value
               ? controller.showSummary.toggle
               : () => unawaited(controller.summarizeArticle());
         },
         summaryLabel: () {
-          if (controller.isSummarizing.value) return '摘要中…';
+          if (controller.summaryPending) return '摘要中…';
           if (!controller.isSummarized.value) return '摘要';
           return controller.showSummary.value ? '隐藏摘要' : '显示摘要';
         },
@@ -1279,19 +1281,19 @@ class _ArticlePageViewState extends State<ArticlePageView> {
     }
 
     if (key == LogicalKeyboardKey.arrowLeft && widget.onPrevious != null) {
-      if (_hasShortcutModifierPressed()) return false;
+      if (MacArticleShortcutService.hasNonShiftModifier) return false;
       widget.onPrevious!();
       return true;
     }
 
     if (key == LogicalKeyboardKey.arrowRight && widget.onNext != null) {
-      if (_hasShortcutModifierPressed()) return false;
+      if (MacArticleShortcutService.hasNonShiftModifier) return false;
       widget.onNext!();
       return true;
     }
 
     if (key == LogicalKeyboardKey.arrowUp) {
-      if (_hasShortcutModifierPressed()) return false;
+      if (MacArticleShortcutService.hasNonShiftModifier) return false;
       if (_scrollController.hasClients) {
         _scrollController.animateTo(
           _scrollController.offset - 150,
@@ -1303,7 +1305,7 @@ class _ArticlePageViewState extends State<ArticlePageView> {
     }
 
     if (key == LogicalKeyboardKey.arrowDown) {
-      if (_hasShortcutModifierPressed()) return false;
+      if (MacArticleShortcutService.hasNonShiftModifier) return false;
       if (_scrollController.hasClients) {
         _scrollController.animateTo(
           _scrollController.offset + 150,
@@ -1323,19 +1325,12 @@ class _ArticlePageViewState extends State<ArticlePageView> {
         }
         return true;
       }
-      if (controller.isUpdatingReadState.value) return true;
-      final wasUnread = !controller.isRead.value;
       _toggleReadState();
-      ArticleNavigationPolicy.afterMarkedRead(
-        wasUnread: wasUnread,
-        returnToPrevious: widget.onMarkedReadAndReturn,
-        goNext: widget.onNext,
-      );
       return true;
     }
 
     if (key == LogicalKeyboardKey.keyN) {
-      if (_hasShortcutModifierPressed()) return false;
+      if (MacArticleShortcutService.hasNonShiftModifier) return false;
       if (event is KeyRepeatEvent) return true;
       if (widget.onMisclassifyKeyPressed == null) return false;
       // 拦截页的 N 由页面级处理器执行，这里只消费按键避免双触发
@@ -1346,7 +1341,7 @@ class _ArticlePageViewState extends State<ArticlePageView> {
     }
 
     if (key == LogicalKeyboardKey.keyC) {
-      if (_hasShortcutModifierPressed()) return false;
+      if (MacArticleShortcutService.hasNonShiftModifier) return false;
       if (event is KeyRepeatEvent) return true;
       _copyOriginalArticleMarkdown();
       return true;
@@ -1355,12 +1350,7 @@ class _ArticlePageViewState extends State<ArticlePageView> {
     if (key == LogicalKeyboardKey.keyB) {
       if (event is KeyRepeatEvent) return true;
       final keyboard = HardwareKeyboard.instance;
-      final hasNonShiftModifier =
-          keyboard.isAltPressed ||
-          keyboard.isControlPressed ||
-          keyboard.isMetaPressed;
-      if (hasNonShiftModifier) return false;
-
+      if (MacArticleShortcutService.hasNonShiftModifier) return false;
       if (keyboard.isShiftPressed) {
         final combinedAction = widget.onOpenOriginalAndMarkRead;
         if (combinedAction != null) {
@@ -1382,13 +1372,6 @@ class _ArticlePageViewState extends State<ArticlePageView> {
     return false;
   }
 
-  bool _hasShortcutModifierPressed() {
-    final keyboard = HardwareKeyboard.instance;
-    return keyboard.isAltPressed ||
-        keyboard.isControlPressed ||
-        keyboard.isMetaPressed;
-  }
-
   void _closeArticle() {
     if (widget.onClose != null) {
       widget.onClose!();
@@ -1403,6 +1386,20 @@ class _ArticlePageViewState extends State<ArticlePageView> {
       controller.markAsUnread();
     } else {
       controller.markAsRead();
+      ArticleNavigationPolicy.afterMarkedRead(
+        wasUnread: true,
+        returnToPrevious: widget.onMarkedReadAndReturn,
+        goNext: widget.onNext,
+      );
+    }
+  }
+
+  void _handleReadButton() {
+    if (controller.isUpdatingReadState.value) return;
+    if (!controller.isRead.value && widget.onMKeyPressed != null) {
+      widget.onMKeyPressed!();
+    } else {
+      _toggleReadState();
     }
   }
 
@@ -1426,8 +1423,6 @@ class _ArticlePageViewState extends State<ArticlePageView> {
 
   void _handleArticleScroll() {
     _scheduleActiveTocUpdate();
-    if (!Platform.isMacOS || !widget.isSplitView) return;
-
     _updateHeaderCollapseProgress();
   }
 
@@ -1569,7 +1564,7 @@ class _ArticlePageViewState extends State<ArticlePageView> {
       barrierColor: Colors.black.withValues(alpha: 0.30),
       builder: (sheetContext) {
         final cs = Theme.of(sheetContext).colorScheme;
-        final controls = appGlassControlPalette(sheetContext);
+        final controls = AppGlassControlPalette(sheetContext);
         return AppMobileGlassSheet(
           height: panelHeight,
           nativeBackdrop: true,
@@ -1873,7 +1868,6 @@ class _ArticlePageViewState extends State<ArticlePageView> {
                           ),
                           const SizedBox(height: 12),
 
-                          // 元数据
                           _MetadataSection(
                             controller: controller,
                             cs: colorScheme,
@@ -1916,8 +1910,6 @@ class _ArticlePageViewState extends State<ArticlePageView> {
                   ),
                 ),
               ),
-
-              // （已删除：高度为 0 的隐藏预加载栈代码）
 
               // ─── 正文区域：逐块渲染 ──────────────
               SliverPadding(
@@ -2103,16 +2095,7 @@ class _ArticlePageViewState extends State<ArticlePageView> {
                 const SliverPadding(padding: EdgeInsets.only(bottom: 16))
               else
                 Obx(() {
-                  final showTrans =
-                      controller.showTranslation.value &&
-                      controller.translatedChunks.isNotEmpty;
-                  final activeChunks = showTrans
-                      ? controller.translatedChunks
-                      : controller.chunks;
-                  final hasToc = _tocEntriesFor(
-                    activeChunks,
-                    showTrans,
-                  ).isNotEmpty;
+                  final hasToc = _currentTocEntries().isNotEmpty;
                   return SliverPadding(
                     padding: EdgeInsets.only(bottom: hasToc ? 144 : 88),
                   );
@@ -2251,22 +2234,7 @@ class _ArticlePageViewState extends State<ArticlePageView> {
                               : Icons.check_circle_outline,
                           tooltip: isRead ? '恢复未读' : '标为已读 (M)',
                           selected: !isRead,
-                          onPressed: isUpdating
-                              ? null
-                              : () {
-                                  if (isRead) {
-                                    controller.markAsUnread();
-                                  } else {
-                                    if (widget.onMKeyPressed != null) {
-                                      widget.onMKeyPressed!();
-                                    } else {
-                                      controller.markAsRead();
-                                      if (widget.onNext != null) {
-                                        widget.onNext!();
-                                      }
-                                    }
-                                  }
-                                },
+                          onPressed: isUpdating ? null : _handleReadButton,
                         ),
                       ],
                     ),
@@ -2301,13 +2269,7 @@ class _ArticlePageViewState extends State<ArticlePageView> {
           : Obx(() {
               final isRead = controller.isRead.value;
               final isUpdating = controller.isUpdatingReadState.value;
-              final showTrans =
-                  controller.showTranslation.value &&
-                  controller.translatedChunks.isNotEmpty;
-              final activeChunks = showTrans
-                  ? controller.translatedChunks
-                  : controller.chunks;
-              final entries = _tocEntriesFor(activeChunks, showTrans);
+              final entries = _currentTocEntries();
               return Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -2337,19 +2299,7 @@ class _ArticlePageViewState extends State<ArticlePageView> {
                           ? null
                           : () {
                               unawaited(AndroidHapticsService.lightImpact());
-                              if (isRead) {
-                                controller.markAsUnread();
-                              } else if (widget.onMKeyPressed != null) {
-                                widget.onMKeyPressed!();
-                              } else {
-                                controller.markAsRead();
-                                ArticleNavigationPolicy.afterMarkedRead(
-                                  wasUnread: true,
-                                  returnToPrevious:
-                                      widget.onMarkedReadAndReturn,
-                                  goNext: widget.onNext,
-                                );
-                              }
+                              _handleReadButton();
                             },
                     ),
                     builder: (context, progress, child) {
@@ -2381,17 +2331,11 @@ class _ArticlePageViewState extends State<ArticlePageView> {
         ),
         if (Platform.isMacOS)
           Obx(() {
-            final showTrans =
-                controller.showTranslation.value &&
-                controller.translatedChunks.isNotEmpty;
-            final activeChunks = showTrans
-                ? controller.translatedChunks
-                : controller.chunks;
             final isRead = controller.isRead.value;
             if (widget.onMisclassifyKeyPressed == null) {
               return const SizedBox.shrink();
             }
-            final hasToc = _tocEntriesFor(activeChunks, showTrans).isNotEmpty;
+            final hasToc = _currentTocEntries().isNotEmpty;
             final enabled = widget.isReviewContext
                 ? true
                 : !isRead && !widget.article.isRejectedByAi;
@@ -2428,13 +2372,7 @@ class _ArticlePageViewState extends State<ArticlePageView> {
           ),
         if (Platform.isMacOS)
           Obx(() {
-            final showTrans =
-                controller.showTranslation.value &&
-                controller.translatedChunks.isNotEmpty;
-            final activeChunks = showTrans
-                ? controller.translatedChunks
-                : controller.chunks;
-            final entries = _tocEntriesFor(activeChunks, showTrans);
+            final entries = _currentTocEntries();
             if (entries.isEmpty) return const SizedBox.shrink();
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (mounted) {
@@ -2471,14 +2409,14 @@ class _ArticlePageViewState extends State<ArticlePageView> {
                   if (key == LogicalKeyboardKey.escape ||
                       key == LogicalKeyboardKey.keyM ||
                       (key == LogicalKeyboardKey.keyC &&
-                          !_hasShortcutModifierPressed())) {
+                          !MacArticleShortcutService.hasNonShiftModifier)) {
                     return KeyEventResult.handled;
                   }
                   if (key == LogicalKeyboardKey.arrowLeft ||
                       key == LogicalKeyboardKey.arrowRight ||
                       key == LogicalKeyboardKey.arrowUp ||
                       key == LogicalKeyboardKey.arrowDown) {
-                    if (_hasShortcutModifierPressed()) {
+                    if (MacArticleShortcutService.hasNonShiftModifier) {
                       return KeyEventResult.ignored;
                     }
                     return KeyEventResult.handled;
@@ -2514,7 +2452,7 @@ class _ArticlePageViewState extends State<ArticlePageView> {
               }
 
               if (event.logicalKey == LogicalKeyboardKey.keyC &&
-                  !_hasShortcutModifierPressed()) {
+                  !MacArticleShortcutService.hasNonShiftModifier) {
                 _copyOriginalArticleMarkdown();
                 return KeyEventResult.handled;
               }
@@ -2765,20 +2703,9 @@ class _ArticleTocMorphLayerState extends State<_ArticleTocMorphLayer> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final rawValue = widget.morphController.value;
-    final effectiveValue =
-        widget.morphController.isClosing && widget.morphController.hasHandedOff
-        ? 0.0
-        : rawValue;
-    final clampedValue = effectiveValue.clamp(0.0, 1.0);
-    final baseMorphT = widget.morphController.isClosing
-        ? _anchoredCloseSettleT(clampedValue)
-        : Curves.linearToEaseOut.transform(clampedValue);
-    final elasticTail = widget.morphController.isClosing
-        ? _anchoredCloseTail(clampedValue)
-        : _anchoredOpenTail(clampedValue);
-    final morphMin = widget.morphController.isClosing ? -0.014 : 0.0;
-    final morphT = (baseMorphT + elasticTail).clamp(morphMin, 1.024);
+    final (clampedValue, morphT) = anchoredPanelProgress(
+      widget.morphController,
+    );
     final currentWidth = lerpDouble(
       widget.buttonSize,
       widget.panelWidth,
@@ -2878,9 +2805,12 @@ class _ArticleTocMorphLayerState extends State<_ArticleTocMorphLayer> {
                               child: SizedBox(
                                 width: widget.buttonSize,
                                 height: widget.buttonSize,
-                                child: _TocIconButtonChrome(
-                                  icon: Icons.format_list_bulleted_rounded,
-                                  color: cs.onSurface,
+                                child: Center(
+                                  child: Icon(
+                                    Icons.format_list_bulleted_rounded,
+                                    size: 18,
+                                    color: cs.onSurface,
+                                  ),
                                 ),
                               ),
                             ),
@@ -2929,29 +2859,6 @@ class _ArticleTocMorphLayerState extends State<_ArticleTocMorphLayer> {
         ],
       ),
     );
-  }
-
-  double _anchoredOpenTail(double t) {
-    const start = 0.42;
-    if (t <= start || t >= 1.0) return 0.0;
-    final u = ((t - start) / (1.0 - start)).clamp(0.0, 1.0);
-    return math.sin(u * math.pi) * 0.028;
-  }
-
-  double _anchoredCloseSettleT(double t) {
-    final progress = (1.0 - t).clamp(0.0, 1.0);
-    const omega = 5.0;
-    final settled =
-        1.0 - (1.0 + omega * progress) * math.exp(-omega * progress);
-    final normalizer = 1.0 - (1.0 + omega) * math.exp(-omega);
-    return (1.0 - settled / normalizer).clamp(0.0, 1.0);
-  }
-
-  double _anchoredCloseTail(double t) {
-    const end = 0.24;
-    if (t <= 0.0 || t >= end) return 0.0;
-    final u = (t / end).clamp(0.0, 1.0);
-    return -math.sin(u * math.pi) * 0.032;
   }
 }
 
@@ -3049,7 +2956,7 @@ class _ArticleTocItemState extends State<_ArticleTocItem> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final controls = appGlassControlPalette(context);
+    final controls = AppGlassControlPalette(context);
     final entry = widget.entry;
     final foreground = widget.isActive
         ? cs.primary
@@ -3142,7 +3049,7 @@ class _TocIconButtonState extends State<_TocIconButton> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final controls = appGlassControlPalette(context);
+    final controls = AppGlassControlPalette(context);
     final backgroundColor = controls.neutralOverlay(
       hovered: _isHovered,
       pressed: _isPressed,
@@ -3193,18 +3100,6 @@ class _TocIconButtonState extends State<_TocIconButton> {
         ),
       ),
     );
-  }
-}
-
-class _TocIconButtonChrome extends StatelessWidget {
-  final IconData icon;
-  final Color color;
-
-  const _TocIconButtonChrome({required this.icon, required this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(child: Icon(icon, size: 18, color: color));
   }
 }
 
@@ -3332,7 +3227,7 @@ class _ArticleRelationsSectionState extends State<_ArticleRelationsSection> {
             if (i > 0) const SizedBox(height: 6),
             _ArticleRelationRow(
               item: visible[i],
-              onTap: () => _open(context, visible[i]),
+              onTap: () => _open(visible[i]),
             ),
           ],
           if (direct.length > previewCount)
@@ -3371,10 +3266,7 @@ class _ArticleRelationsSectionState extends State<_ArticleRelationsSection> {
     });
   }
 
-  Future<void> _open(
-    BuildContext context,
-    ArticleRelationDisplayItem item,
-  ) async {
+  Future<void> _open(ArticleRelationDisplayItem item) async {
     final localArticle = item.article;
     if (localArticle != null) {
       if (Platform.isMacOS && widget.onOpenArticle != null) {
@@ -3556,14 +3448,8 @@ class _ToolbarRow extends StatelessWidget {
           (rec?.isPending ?? false) || controller.isTranslating.value;
       final hasTranslation = controller.isTranslated.value;
       SummaryService.versionFor(controller.article.entryId).value;
-      final summaryRecord = SummaryService.recordOf(controller.article.entryId);
-      final isSummaryPending =
-          (summaryRecord?.isPending ?? false) || controller.isSummarizing.value;
-      final summary = (summaryRecord?.summaryText ?? '').trim();
-      final hasSummary =
-          summary.isNotEmpty &&
-          ((summaryRecord?.isSummarized ?? false) ||
-              controller.isSummarized.value);
+      final isSummaryPending = controller.summaryPending;
+      final hasSummary = controller.isSummarized.value;
       final isFetchingReadability = controller.isFetchingReadability.value;
       final showTranslation = controller.showTranslation.value;
       final showSummary = controller.showSummary.value;
@@ -3665,7 +3551,7 @@ class _ArticlePillToolbarRow extends StatelessWidget {
   }
 }
 
-class _ArticlePillActionChip extends StatefulWidget {
+class _ArticlePillActionChip extends StatelessWidget {
   final IconData icon;
   final String label;
   final bool active;
@@ -3679,78 +3565,45 @@ class _ArticlePillActionChip extends StatefulWidget {
   });
 
   @override
-  State<_ArticlePillActionChip> createState() => _ArticlePillActionChipState();
-}
-
-class _ArticlePillActionChipState extends State<_ArticlePillActionChip> {
-  bool _hovered = false;
-  bool _pressed = false;
-
-  @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final controls = appGlassControlPalette(context);
-    final enabled = widget.onTap != null;
-    final foreground = widget.active ? cs.primary : cs.onSurfaceVariant;
-    final background = controls.pillFill(active: widget.active);
-    final borderColor = controls.pillBorder(
-      active: widget.active,
-      hovered: _hovered,
-    );
+    final controls = AppGlassControlPalette(context);
+    final foreground = active ? cs.primary : cs.onSurfaceVariant;
+    final background = controls.pillFill(active: active);
 
     return SelectionContainer.disabled(
-      child: MouseRegion(
-        cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
-        onEnter: enabled ? (_) => setState(() => _hovered = true) : null,
-        onExit: enabled
-            ? (_) => setState(() {
-                _hovered = false;
-                _pressed = false;
-              })
-            : null,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapDown: enabled ? (_) => setState(() => _pressed = true) : null,
-          onTapUp: enabled ? (_) => setState(() => _pressed = false) : null,
-          onTapCancel: enabled ? () => setState(() => _pressed = false) : null,
-          onTap: widget.onTap,
-          child: AnimatedScale(
-            scale: _pressed ? 0.975 : 1.0,
-            duration: const Duration(milliseconds: 120),
-            curve: Curves.easeOutCubic,
-            child: AnimatedContainer(
-              duration: _pressed
-                  ? Duration.zero
-                  : const Duration(milliseconds: 150),
-              curve: Curves.easeOutCubic,
-              constraints: BoxConstraints(
-                minHeight: Platform.isMacOS ? 32 : 40,
-              ),
-              padding: EdgeInsets.symmetric(
-                horizontal: Platform.isMacOS ? 11 : 13,
-                vertical: Platform.isMacOS ? 7 : 9,
-              ),
-              decoration: BoxDecoration(
-                color: background,
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: borderColor),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(widget.icon, size: 16, color: foreground),
-                  const SizedBox(width: 5),
-                  Text(
-                    widget.label,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: foreground,
-                    ),
-                  ),
-                ],
-              ),
+      child: AppGlassButtonInteraction(
+        onPressed: onTap,
+        pressedScale: 0.975,
+        builder: (hovered, pressed) => AnimatedContainer(
+          duration: pressed ? Duration.zero : const Duration(milliseconds: 150),
+          curve: Curves.easeOutCubic,
+          constraints: BoxConstraints(minHeight: Platform.isMacOS ? 32 : 40),
+          padding: EdgeInsets.symmetric(
+            horizontal: Platform.isMacOS ? 11 : 13,
+            vertical: Platform.isMacOS ? 7 : 9,
+          ),
+          decoration: BoxDecoration(
+            color: background,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: controls.pillBorder(active: active, hovered: hovered),
             ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 16, color: foreground),
+              const SizedBox(width: 5),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: foreground,
+                ),
+              ),
+            ],
           ),
         ),
       ),

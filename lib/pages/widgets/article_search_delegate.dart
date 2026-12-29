@@ -11,7 +11,7 @@ class ArticleSearchDelegate extends SearchDelegate<ArticleModel?> {
   ArticleSearchDelegate({required this.source})
     : super(searchFieldLabel: '搜索文章标题、内容或来源...');
 
-  /// 覆写系统主题，移除原生 SearchDelegate 生硬的阴影和下划线，赋予现代化质感
+  /// 搜索页沿用应用主题，去掉默认阴影与下划线。
   @override
   ThemeData appBarTheme(BuildContext context) {
     final theme = Theme.of(context);
@@ -72,7 +72,6 @@ class ArticleSearchDelegate extends SearchDelegate<ArticleModel?> {
   Widget buildSuggestions(BuildContext context) => _buildBody(context);
 
   Widget _buildBody(BuildContext context) {
-    // 1. 初始搜索空状态
     if (query.trim().isEmpty) {
       return _buildEmptyState(
         context,
@@ -90,7 +89,6 @@ class ArticleSearchDelegate extends SearchDelegate<ArticleModel?> {
           (article.author?.toLowerCase().contains(lowerQuery) ?? false);
     }).toList();
 
-    // 2. 搜索无结果状态
     if (results.isEmpty) {
       return _buildEmptyState(
         context,
@@ -100,7 +98,6 @@ class ArticleSearchDelegate extends SearchDelegate<ArticleModel?> {
       );
     }
 
-    // 3. 渲染结果卡片
     return ListView.builder(
       physics: NoOverscrollIndicatorBehavior.applyMacosFlingCap(
         const AlwaysScrollableScrollPhysics(),
@@ -114,14 +111,12 @@ class ArticleSearchDelegate extends SearchDelegate<ArticleModel?> {
         final article = results[index];
         return ArticleCard(
           article: article,
-          showFeedTitle: true,
           onTap: () => close(context, article),
         );
       },
     );
   }
 
-  /// 统一的高阶空状态组件
   Widget _buildEmptyState(
     BuildContext context, {
     required IconData icon,

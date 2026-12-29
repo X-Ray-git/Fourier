@@ -249,6 +249,9 @@ AppDelegate 的 getCursorDiagnostics 为只读查询，记录 `NSCursor.current`
 - 解析后的 chunk 在文章 scroll 内通过 `Column` 渲染。
 - 不要随意把文章正文切换到 `SliverList.builder`：此前讨论后保留 `Column`，原因是选择、目录锚点 key、图片生命周期和滚动稳定性。
 - 渲染器刻意拆分 HTML 规范化、chunk 解析、widget 渲染。修复应尽量放在问题所属阶段。
+- 正文提取优先使用普通段落评分和 Paul Graham 专用回退。两者都无结果时，才尝试含至少 25 个直接文本字符和句末标点的 `div`，排除菜单、导航、侧栏与隐藏节点。只在子元素全是正文时合并，避免把整个 `body` 当正文。
+- 在段落评分、来源回退和直接文本提取之前移除弹窗子树。排除原生 dialog、ARIA 对话框、模态提示及名称明确的 Cookie 同意条和登录遮罩。只匹配提示组件，不根据文章是否讨论隐私或登录做判断。没有可信正文时自动抓取保留原文，不设置成功标记。见 `test/article_content_utils_test.dart` 与 `test/auto_readability_worker_test.dart`。
+- Hugging Face 的 `/avatars/` 清理限制在本站及原有缺来源的相对路径场景，保留其他网站同名目录中的图片。
 - `ArticleController` 初始化右上角已读/未读按钮时，必须使用 `LocalArticleDbService.readOverrideOf(article.entryId) ?? article.isRead`。不要只读 `GStorage.readStatus`，因为最近阅读页传入的文章本身已经是已读，而同步成功后本地覆盖状态可能不存在。
 
 相关文章详情的渲染边界：
@@ -308,7 +311,7 @@ Flutter 3.47.0 会在菜单外层自动添加淡入，默认的 macOS 菜单在�
 最终修复：
 
 - 新增 `StableSelectableHtml`，内部持有稳定的 `anchorKey` 并转交给 `Html`。父级用同一文章、同一 HTML 和同一渲染配置重建时，parser、`RenderParagraph` 和选区保持原实例；`data` 或显式 `renderConfigurationKey` 改变时才轮换 key，刻意让旧内容卸载并建立新 parser，避免因为错误复用而显示旧 HTML。
-- `SummaryService`、`TranslationService` 的记录数据改为普通 `Map`，为每个 entry 提供 `versionFor(entryId)`；写入、pending、删除和账号切换清理都会通知对应 entry。原有 aggregate `recordsVersion` 仍保留，只有任务中心等需要汇总计数的观察者使用它。
+- `SummaryService` 和 `TranslationService` 各自维护文章级 `versionFor(entryId)`，任务中心用 `recordsVersion` 读取汇总计数。普通卡片只在显示摘要时订阅该文章的摘要版本。
 - 文章详情摘要、文章卡片摘要、垃圾拦截审核行摘要/译文、详情工具栏和 `ArticleController` 都改为观察当前 entry 的 version；不再让当前文章 UI 因另一篇文章的 AI 记录变化而重建。相关文章状态同样由每个关系项的 articleId 局部读取。正文 `HtmlChunkCard` 已经缓存真实 `Html` widget，本轮保留其缓存，不要把它改回每次 build 新建。
 
 边界与后续排查规则：
@@ -441,6 +444,9 @@ HTML entity 解码：
 - 紧凑行高覆盖段落、列表、引用与兜底 HTML；字号 `14px` 和块级代码不受影响。回归测试同时锁定选择结果、圆角与内外边距。
 
 ## 图片加载占位与能耗
+
+独立图片块保留布局所需的 width 和 style，嵌入图片也沿用相同的尺寸计算。解析时记下明确宽高，布局时再按栏宽换算百分比，用 CSS max-width 限制显示宽度。上限不充当图片固有宽度，小图不会因上限偏大被放大。已知宽高按原比例缩放。`test/html_chunk_parser_test.dart` 用模拟 PNG 缓存测量两类图片的实际布局尺寸。
+
 
 - 正文图片请求仍由 `ArticleImageCacheService` 和既有缓存/重试链负责；UI 不擅自取消慢请求，也不把超时误判为永久失败。
 - 不确定时长的图片占位只在前 4 秒显示旋转加载环，之后停在静态进度弧。图片随后成功时仍会正常替换占位。这样可避免网络请求长期挂起时，单个不可见进展的加载环持续按屏幕刷新率出帧。

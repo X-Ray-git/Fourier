@@ -1,6 +1,8 @@
 import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+
 import 'internal/glass_drag_builder.dart';
 import '../../utils/glass_spring.dart';
 
@@ -330,18 +332,13 @@ class RawLiquidStretch extends SingleChildRenderObjectWidget {
 
 class RenderRawLiquidStretch extends RenderProxyBox {
   RenderRawLiquidStretch({
-    required Offset stretchPixels,
-    Axis? axis,
-    bool anchorStretch = false,
-    double anchorStretchIntensity = 0.5,
-    double anchorSquashFactor = 0.3,
-    double anchorTranslationDamping = 0.15,
-  }) : _stretchPixels = stretchPixels,
-       _axis = axis,
-       _anchorStretch = anchorStretch,
-       _anchorStretchIntensity = anchorStretchIntensity,
-       _anchorSquashFactor = anchorSquashFactor,
-       _anchorTranslationDamping = anchorTranslationDamping;
+    required this._stretchPixels,
+    this._axis,
+    this._anchorStretch = false,
+    this._anchorStretchIntensity = 0.5,
+    this._anchorSquashFactor = 0.3,
+    this._anchorTranslationDamping = 0.15,
+  });
   Offset _stretchPixels;
   Axis? _axis;
   bool _anchorStretch;
@@ -416,12 +413,8 @@ class RenderRawLiquidStretch extends RenderProxyBox {
 
   @override
   bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
-    final transform = _getEffectiveTransform();
-    if (transform == null) {
-      return super.hitTestChildren(result, position: position);
-    }
     return result.addWithPaintTransform(
-      transform: transform,
+      transform: _getEffectiveTransform(),
       position: position,
       hitTest: (BoxHitTestResult result, Offset position) {
         return super.hitTestChildren(result, position: position);
@@ -435,10 +428,6 @@ class RenderRawLiquidStretch extends RenderProxyBox {
       return;
     }
     final transform = _getEffectiveTransform();
-    if (transform == null) {
-      super.paint(context, offset);
-      return;
-    }
     // Check if the matrix is singular or produces near-zero scale.
     // A determinant of 0 or NaN signals a degenerate transform; painting
     // through it causes Impeller glyph-bounds crashes on extreme stretch.
@@ -464,13 +453,10 @@ class RenderRawLiquidStretch extends RenderProxyBox {
 
   @override
   void applyPaintTransform(RenderBox child, Matrix4 transform) {
-    final effectiveTransform = _getEffectiveTransform();
-    if (effectiveTransform != null) {
-      transform.multiply(effectiveTransform);
-    }
+    transform.multiply(_getEffectiveTransform());
   }
 
-  Matrix4? _getEffectiveTransform() {
+  Matrix4 _getEffectiveTransform() {
     if (_stretchPixels == Offset.zero) {
       // Avoid exact identity to prevent TransformLayer detachment on rest
       // ignore: deprecated_member_use

@@ -60,10 +60,8 @@ class RefreshAwareScrollPhysics extends AlwaysScrollableScrollPhysics {
 
   @override
   double applyBoundaryConditions(ScrollMetrics position, double value) {
-    // 先让父级物理做正常判断
     final double parentResult = super.applyBoundaryConditions(position, value);
 
-    // 只有当 RefreshIndicator 处于活跃状态时才干预
     final state = refreshKey.currentState;
     if (state == null) {
       return parentResult;

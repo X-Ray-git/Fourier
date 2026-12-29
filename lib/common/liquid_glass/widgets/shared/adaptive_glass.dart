@@ -1,9 +1,11 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
+
 import 'package:flutter/cupertino.dart' show CupertinoTheme;
-import 'package:flutter/material.dart';
-import '../../src/renderer/liquid_glass_renderer.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/material.dart';
+
+import '../../src/renderer/liquid_glass_renderer.dart';
 import '../../types/glass_quality.dart';
 import '../../utils/glass_performance_monitor.dart';
 import 'glass_accessibility_scope.dart';
@@ -142,7 +144,6 @@ class AdaptiveGlass extends StatelessWidget {
         _FrostedFallback(
           shape: shape,
           settings: baseSettings,
-          clipBehavior: clipBehavior,
           glowIntensity: glowIntensity,
           isAccessibilityFallback: false,
           isInteractive: isInteractive,
@@ -159,9 +160,6 @@ class AdaptiveGlass extends StatelessWidget {
     // is a ClipRRect + BackdropFilter(blur) + semi-opaque tinted container —
     // still visually layered, but with no refraction, no specular, and no
     // chromatic aberration. Zero GPU shader cost.
-    //
-    // GlassAccessibilityScope must be in the widget tree for this to activate;
-    // without it, defaults.reduceTransparency = false and we proceed normally.
     // --------------------------------------------------------------------------
     final accessibilityData = GlassAccessibilityData.of(context);
     if (accessibilityData.reduceTransparency) {
@@ -171,7 +169,6 @@ class AdaptiveGlass extends StatelessWidget {
         _FrostedFallback(
           shape: shape,
           settings: baseSettings,
-          clipBehavior: clipBehavior,
           glowIntensity: glowIntensity,
           isAccessibilityFallback: true,
           isInteractive: isInteractive,
@@ -474,7 +471,6 @@ class _FrostedFallback extends StatelessWidget {
     required this.shape,
     required this.settings,
     required this.child,
-    this.clipBehavior = Clip.antiAlias,
     this.glowIntensity = 0.0,
     this.isAccessibilityFallback = false,
     this.isInteractive = false,
@@ -482,7 +478,6 @@ class _FrostedFallback extends StatelessWidget {
   final LiquidShape shape;
   final LiquidGlassSettings settings;
   final Widget child;
-  final Clip clipBehavior;
   final double glowIntensity;
 
   /// When true (OS Reduce Transparency), opacity is boosted for legibility:
@@ -553,32 +548,21 @@ class _FrostedFallback extends StatelessWidget {
     // ────────────────────────────────────────────────────────────────────────
     final bool useBlur =
         (isAccessibilityFallback || !isInteractive) && blur > 0;
-    Widget body;
-    if (useBlur) {
-      body = BackdropFilter(
-        filter: ui.ImageFilter.blur(sigmaX: blur, sigmaY: blur),
-        child: DecoratedBox(
-          decoration: BoxDecoration(color: frostedColor),
-          child: needsSaturation
-              ? BackdropFilter(
-                  filter: ui.ColorFilter.matrix(_saturationMatrix(sat)),
-                  child: const SizedBox.expand(),
-                )
-              : const SizedBox.expand(),
-        ),
-      );
-    } else {
-      // Minimal interactive path: blur-free frosted tint prevents cache flicker
-      // when updating rapidly during spring physics drag.
-      body = DecoratedBox(
+    late final Widget body = BackdropFilter(
+      filter: ui.ImageFilter.blur(sigmaX: blur, sigmaY: blur),
+      child: DecoratedBox(
         decoration: BoxDecoration(color: frostedColor),
-        child: const SizedBox.expand(),
-      );
-    }
+        child: needsSaturation
+            ? BackdropFilter(
+                filter: ui.ColorFilter.matrix(_saturationMatrix(sat)),
+                child: const SizedBox.expand(),
+              )
+            : const SizedBox.expand(),
+      ),
+    );
     return Stack(
       fit: StackFit.passthrough,
-      clipBehavior: Clip
-          .hardEdge, // Locks dirty region to widget bounds — prevents page-wide flicker
+      clipBehavior: Clip.hardEdge, // Locks dirty region to widget bounds — prevents page-wide flicker
       children: [
         if (useBlur)
           // Stationary surfaces: blur + tint clipped to shape.

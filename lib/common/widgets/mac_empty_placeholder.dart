@@ -1,14 +1,9 @@
 import 'package:flutter/material.dart';
 
 class MacEmptyPlaceholder extends StatelessWidget {
-  final String? message;
   final IconData icon;
 
-  const MacEmptyPlaceholder({
-    super.key,
-    this.message,
-    this.icon = Icons.article_outlined,
-  });
+  const MacEmptyPlaceholder({super.key, this.icon = Icons.article_outlined});
 
   @override
   Widget build(BuildContext context) {

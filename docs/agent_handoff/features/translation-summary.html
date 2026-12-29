@@ -232,9 +232,9 @@
 </svg>
 </div>
 
-自动任务只在入队时检查文章的最新已读状态。已经是已读的文章不进入自动翻译和摘要队列；以未读状态入队后，后续即使标记为已读也不追踪取消，任务照常完成。这是经长期使用后确认的取舍：旧取消机制只能命中尚未被高并发 Worker 取入批次的少量任务，收益不足以支撑额外状态分支。手动翻译/摘要和垃圾拦截判定均不受影响。
+自动翻译和摘要通常只在入队时检查最新读状态。已经入队的文章后来被标为已读，任务照常完成。后台全文抓取启动后才被标为已读的文章，仍可完成本次处理。
 
-新正文可用后的自动 AI 流转由 `AutoAiQueueCoordinator.onArticleContentAvailable()` 统一负责。后台 Readability、文章详情页直接补抓全文和 Inbox 详情补正文都必须在成功持久化正文后调用该入口；入口读取数据库中的最新已读状态，只给当时仍未读的文章排摘要，并按订阅源自动翻译开关排翻译。不要让详情页只更新显示和数据库而遗漏 AI 队列，也不要在 `setReadState()` 中重新加入队列取消副作用。
+后台全文抓取、详情页补抓和 Inbox 详情补正文在持久化后调用 `AutoAiQueueCoordinator.onArticleContentAvailable()`。该入口统一安排摘要，自动翻译另看 `FeedAutomation.translation`。全文抓取独立使用 `FeedAutomation.readability`。
 
 刷新后入队的 `ArticleModel` 可能仍是上游 RSS 短摘要，即使 `LocalArticleDbService.upsertMany()` 已在数据库中保住先前抓取的全文。`AutoReadabilityWorker` 开始处理时必须调用 `preferPersistedContent()`，让过滤、摘要和翻译看到同一份更完整正文。否则一次长文分块翻译失败后，后续刷新可能用一句话短摘要生成合法的完成态译文，并永久阻止自动重译。
 
@@ -358,7 +358,7 @@ UI 注意点：
 <a id="article-ai-selection"></a>
 ## 文章级状态通知与摘要选区
 
-- `SummaryService` 与 `TranslationService` 的记录 map 是普通 `Map`，不是 `RxMap`。GetX 的 `RxMap` 下标读取会把整个 map 注册为依赖，任何文章的记录变化都会令所有读取者失效；普通 map 将“数据存储”和“是否重建”的信号分开。
+- `SummaryService` 与 `TranslationService` 各自使用 `LlmArticleRecords`。同一服务对同一文章复用仍有效的在途请求。取消自动任务时恢复此前记录，保留仍有效的手动请求，旧回调不能清掉新任务的等待状态。
 - 两个 service 都通过 `versionFor(entryId)` 提供文章级 `RxInt`。当前文章详情、文章卡片、垃圾拦截审核行和详情控制器只观察自己的 entry；pending、完成、错误、删除和账号切换清理都必须触发对应 version。`recordsVersion` 只为任务中心的 done/pending/error 等聚合计数保留，不能拿它替代文章级观察。
 - 摘要 HTML 位于文章级 `SelectionArea` 内，使用 `StableSelectableHtml` 传入稳定 `anchorKey`。相同摘要内容和渲染配置下的父级重建保留 `flutter_html` parser 与选区；摘要文字或主题渲染配置改变时轮换 key，让新 HTML 正确解析。不要直接在这些位置重新构造无稳定 key 的 `Html`。
 - 模型摘要本质上是纯文本，即使显示层复用 `StableSelectableHtml`，也必须先经过 `SelectableHtmlCompatibility.normalizePlainText()`。否则摘要中的 `<stdatomic.h>`、`<threads.h>` 等代码片段会被 `flutter_html` 当成标签解析，导致后续文字消失；不要直接把摘要传给 `normalizeTextFlow()`。
@@ -367,7 +367,7 @@ UI 注意点：
 ## 翻译持久化时序
 
 - 完成态（done）与错误态（error）记录**必须等待 Hive 持久化成功后**再对外返回 / 更新最终 UI 状态：`TranslationService._writeRecord` 会 `await` `GStorage.translations.put`，并只在写入完成后推进 `recordsVersion`。
-- 覆盖普通翻译与分块翻译两条路径（含失败恢复 `_restoreAfterFailure`）；完成后立即退出应用也不会丢失译文（有临时 Hive box 的重启/重新 hydrate 测试覆盖）。
+- 普通翻译和[长文章分块翻译](background-tasks.html#长文章分块翻译)共用持久化规则。分块只重试失败块，不保存半篇译文。重译失败时保留此前的完成态译文。
 - pending 仍是瞬态，只存在内存中，不落盘；重启后残留 pending 会被清理。
 - 删除译文（`deleteTranslation`）同样等待落盘完成。
 

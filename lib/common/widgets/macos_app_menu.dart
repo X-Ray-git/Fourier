@@ -551,7 +551,6 @@ class _MacOSAppMenuState extends State<MacOSAppMenu> {
     return '${characters.take(maxCharacters - 1)}…';
   }
 
-  Future<void> _openUrl(String rawUrl) async {
-    await ExternalLinkService.openUrlWithFeedback(rawUrl);
-  }
+  void _openUrl(String rawUrl) =>
+      unawaited(ExternalLinkService.openUrlWithFeedback(rawUrl));
 }

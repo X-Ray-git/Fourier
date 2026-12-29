@@ -126,9 +126,9 @@ abstract final class AppUpdateService {
     final file = File('${directory.path}/${release.asset.name}');
     final alreadyDownloaded =
         await file.exists() && await _sha256Of(file) == release.asset.sha256;
-
-    try {
-      if (!alreadyDownloaded) {
+    if (!alreadyDownloaded) {
+      if (cancelToken?.cancelError case final error?) throw error;
+      try {
         if (await file.exists()) await file.delete();
         await _dio.downloadUri(
           release.asset.downloadUrl,
@@ -140,23 +140,25 @@ abstract final class AppUpdateService {
             receiveTimeout: Duration.zero,
           ),
         );
+      } catch (_) {
+        if (await file.exists() &&
+            await _sha256Of(file) != release.asset.sha256) {
+          await file.delete();
+        }
+        rethrow;
       }
-      final actualDigest = await _sha256Of(file);
-      if (actualDigest != release.asset.sha256) {
+      if (await _sha256Of(file) != release.asset.sha256) {
+        await file.delete();
         throw const FormatException('安装包校验失败，请重新下载');
       }
-      return await _platformChannel.invokeMethod<bool>(
-            'installAndroidApk',
-            file.path,
-          ) ??
-          false;
-    } catch (_) {
-      if (await file.exists() &&
-          await _sha256Of(file) != release.asset.sha256) {
-        await file.delete();
-      }
-      rethrow;
     }
+    // Dio only observes cancellation during the download, not the file digest.
+    if (cancelToken?.cancelError case final error?) throw error;
+    return await _platformChannel.invokeMethod<bool>(
+          'installAndroidApk',
+          file.path,
+        ) ??
+        false;
   }
 
   static Future<void> checkForMacOSUpdate() =>

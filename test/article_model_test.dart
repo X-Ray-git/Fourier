@@ -3,21 +3,23 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fourier/models/article.dart';
 
 void main() {
+  ArticleModel populatedArticle() => ArticleModel(
+    entryId: 'entry-1',
+    feedId: 'feed-1',
+    feedTitle: 'Feed',
+    feedImage: 'https://example.com/feed.png',
+    title: 'Title',
+    url: 'https://example.com/article',
+    content: '<p>Body</p>',
+    author: 'Author',
+    imageUrl: 'https://example.com/image.png',
+    filterReason: 'Reason',
+    filteredAt: 123,
+    userAction: ArticleModel.userActionKeep,
+  );
+
   test('copyWith preserves fields that are not provided', () {
-    final original = ArticleModel(
-      entryId: 'entry-1',
-      feedId: 'feed-1',
-      feedTitle: 'Feed',
-      feedImage: 'https://example.com/feed.png',
-      title: 'Title',
-      url: 'https://example.com/article',
-      content: '<p>Body</p>',
-      author: 'Author',
-      imageUrl: 'https://example.com/image.png',
-      filterReason: 'Reason',
-      filteredAt: 123,
-      userAction: ArticleModel.userActionKeep,
-    );
+    final original = populatedArticle();
 
     final updated = original.copyWith(isRead: true);
 
@@ -32,20 +34,7 @@ void main() {
   });
 
   test('copyWith can explicitly clear nullable fields', () {
-    final original = ArticleModel(
-      entryId: 'entry-1',
-      feedId: 'feed-1',
-      feedTitle: 'Feed',
-      feedImage: 'https://example.com/feed.png',
-      title: 'Title',
-      url: 'https://example.com/article',
-      content: '<p>Body</p>',
-      author: 'Author',
-      imageUrl: 'https://example.com/image.png',
-      filterReason: 'Reason',
-      filteredAt: 123,
-      userAction: ArticleModel.userActionKeep,
-    );
+    final original = populatedArticle();
 
     final updated = original.copyWith(
       feedImage: null,

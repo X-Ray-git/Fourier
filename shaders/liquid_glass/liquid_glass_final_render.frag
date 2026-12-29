@@ -26,7 +26,6 @@ precision highp float; // mediump causes colour banding (10-bit mantissa on mobi
 // Slots 10-12: uOpticalProps (refractiveIndex, chromaticAberration, thickness)
 // Slots 13-15: uLightConfig  (lightIntensity, ambientStrength, saturation)
 // Slots 16-17: uLightDirection
-// Slot 18: uBlurSigma
 uniform vec2 uSize;          // physical-pixel size of the backdrop capture
 uniform vec2 uGeometryOffset;
 uniform vec2 uGeometrySize;
@@ -211,16 +210,6 @@ void main() {
 
 
     if (edgeFactor > 0.01) {
-        // VQ1: Anisotropic specular — stretch the highlight lobe 20% along the
-        // surface tangent, producing an oval iOS 26 highlight instead of a dot.
-        //
-        // Pre-baked constant: normalXY from the geometry texture is unit-length
-        // by construction (stored as a unit normal in the geometry pass).
-        // The tangent vec2(-n.y, n.x) is therefore perp and also unit-length.
-        // length(normalXY + tangent * 0.20) = sqrt(1.0 + 0.04) = 1.0198039
-        // 1.0 / 1.0198039 = 0.9805806
-        // This eliminates max(length(normalXY), 0.01), division, and normalize().
-        // The edgeFactor > 0.01 gate above already guards the near-zero interior.
         vec2  anisoN  = normalXY; // True non-chiral normal for symmetric highlights
 
         float mainLight     = max(0.0, dot(anisoN, uLightDirection));

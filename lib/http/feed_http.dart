@@ -19,12 +19,13 @@ class FeedHttp {
   /// 获取全部订阅源
   static Future<LoadingState<List<FeedModel>>> getSubscriptions() async {
     try {
-      final response = await Request().get(ApiConstants.subscriptions);
+      final response = await Request.dio.get(ApiConstants.subscriptions);
       final body = _responseMap(response);
       if (response.statusCode == 200 && body != null) {
         if (_isSuccess(body)) {
-          final feeds = FoloApiContract.parseFeedSubscriptions(body['data']);
-          return Success(feeds);
+          final data = body['data'];
+          if (data is! List) return LoadError('订阅数据格式不正确');
+          return Success(FoloApiContract.parseFeedSubscriptions(data));
         }
         return LoadError(_messageOf(body, fallback: '请求失败'));
       }
@@ -42,7 +43,7 @@ class FeedHttp {
     String? category,
   }) async {
     try {
-      final response = await Request().post(
+      final response = await Request.dio.post(
         ApiConstants.subscriptions,
         data: FoloApiContract.createSubscriptionRequest(
           url: url,
@@ -80,7 +81,7 @@ class FeedHttp {
     String? category,
   }) async {
     try {
-      final response = await Request().patch(
+      final response = await Request.dio.patch(
         ApiConstants.subscriptions,
         data: FoloApiContract.updateSubscriptionRequest(
           feedId: feedId,
@@ -108,7 +109,7 @@ class FeedHttp {
     required String feedId,
   }) async {
     try {
-      final response = await Request().delete(
+      final response = await Request.dio.delete(
         ApiConstants.subscriptions,
         data: FoloApiContract.deleteSubscriptionRequest(feedId),
       );
@@ -146,7 +147,7 @@ class FeedHttp {
         publishedAfter: publishedAfter,
       );
 
-      final response = await Request().post(ApiConstants.entries, data: body);
+      final response = await Request.dio.post(ApiConstants.entries, data: body);
 
       final bodyMap = _responseMap(response);
       if (response.statusCode == 200 && bodyMap != null) {
@@ -278,7 +279,6 @@ class FeedHttp {
 
     final deduped = <String, ArticleModel>{};
     for (final item in items) {
-      if (item.entryId.isEmpty) continue;
       deduped[item.entryId] = item;
     }
     return EntrySnapshotCollector.result(
@@ -298,7 +298,7 @@ class FeedHttp {
   /// 获取收件箱列表
   static Future<LoadingState<List<Map<String, dynamic>>>> getInboxes() async {
     try {
-      final response = await Request().get(ApiConstants.inboxesList);
+      final response = await Request.dio.get(ApiConstants.inboxesList);
       final body = _responseMap(response);
       if (response.statusCode == 200 && body != null) {
         if (_isSuccess(body)) {
@@ -338,7 +338,7 @@ class FeedHttp {
         publishedAfter: publishedAfter,
       );
 
-      final response = await Request().post(
+      final response = await Request.dio.post(
         ApiConstants.entriesInbox,
         data: body,
       );
@@ -408,7 +408,7 @@ class FeedHttp {
     required String entryId,
   }) async {
     try {
-      final response = await Request().get(
+      final response = await Request.dio.get(
         ApiConstants.entriesInboxDetail,
         queryParameters: {'id': entryId},
       );
@@ -456,7 +456,8 @@ class FeedHttp {
         );
         return Future.value(const LoadError<void>('已读操作已取消或被更新'));
       }
-      return _markReadNow(
+      return _sendReadState(
+        targetIsRead: true,
         entryIds: ids,
         isInbox: isInbox,
         auditSource: auditSource,
@@ -469,76 +470,6 @@ class FeedHttp {
               },
       );
     });
-  }
-
-  static Future<LoadingState<void>> _markReadNow({
-    required List<String> entryIds,
-    required bool isInbox,
-    required RemoteReadRequestSource auditSource,
-    Map<String, int>? queuedAtByEntryId,
-  }) async {
-    final accountRevision = AccountSessionGuard.revision;
-    final stopwatch = Stopwatch()..start();
-    final attemptSequence = AnalysisEventLedger.recordRemoteMarkReadAttempt(
-      entryIds: entryIds,
-      isInbox: isInbox,
-      source: auditSource,
-      queuedAtByEntryId: queuedAtByEntryId,
-    );
-
-    LoadingState<void> finish(
-      LoadingState<void> result, {
-      int? statusCode,
-      String? failureKind,
-    }) {
-      stopwatch.stop();
-      if (!AccountSessionGuard.isCurrent(accountRevision)) return result;
-      AnalysisEventLedger.recordRemoteMarkReadResult(
-        attemptSequence: attemptSequence,
-        entryIds: entryIds,
-        source: auditSource,
-        success: result is Success<void>,
-        durationMs: stopwatch.elapsedMilliseconds,
-        statusCode: statusCode,
-        failureKind: failureKind,
-      );
-      return result;
-    }
-
-    try {
-      final response = await Request().post(
-        ApiConstants.reads,
-        data: FoloApiContract.markReadRequest(
-          entryIds: entryIds,
-          isInbox: isInbox,
-        ),
-      );
-      final body = _responseMap(response);
-      if (response.statusCode == 200 && body != null) {
-        if (_isSuccess(body)) {
-          return finish(const Success(null), statusCode: response.statusCode);
-        }
-        return finish(
-          LoadError(_messageOf(body, fallback: '标已读失败')),
-          statusCode: response.statusCode,
-          failureKind: 'api_rejected',
-        );
-      }
-      return finish(
-        LoadError('请求失败: ${response.statusCode}'),
-        statusCode: response.statusCode,
-        failureKind: 'http_status',
-      );
-    } on DioException catch (e) {
-      return finish(
-        LoadError('网络错误: ${e.message}'),
-        statusCode: e.response?.statusCode,
-        failureKind: e.type.name,
-      );
-    } catch (_) {
-      finish(const LoadError('已读同步异常'), failureKind: 'unexpected_exception');
-      rethrow;
-    }
   }
 
   /// 标未读
@@ -561,27 +492,32 @@ class FeedHttp {
         );
         return Future.value(const LoadError<void>('未读操作已取消或被更新'));
       }
-      return _markUnreadNow(
-        entryId: entryId,
+      return _sendReadState(
+        targetIsRead: false,
+        entryIds: [entryId],
         isInbox: isInbox,
         auditSource: auditSource,
       );
     });
   }
 
-  static Future<LoadingState<void>> _markUnreadNow({
-    required String entryId,
+  static Future<LoadingState<void>> _sendReadState({
+    required bool targetIsRead,
+    required List<String> entryIds,
     required bool isInbox,
     required RemoteReadRequestSource auditSource,
+    Map<String, int>? queuedAtByEntryId,
   }) async {
     final accountRevision = AccountSessionGuard.revision;
     final stopwatch = Stopwatch()..start();
-    final sequence = AnalysisEventLedger.recordRemoteMarkReadAttempt(
-      entryIds: [entryId],
+    final attemptSequence = AnalysisEventLedger.recordRemoteMarkReadAttempt(
+      entryIds: entryIds,
       isInbox: isInbox,
       source: auditSource,
-      targetIsRead: false,
+      targetIsRead: targetIsRead,
+      queuedAtByEntryId: queuedAtByEntryId,
     );
+
     LoadingState<void> finish(
       LoadingState<void> result, {
       int? statusCode,
@@ -590,10 +526,10 @@ class FeedHttp {
       stopwatch.stop();
       if (!AccountSessionGuard.isCurrent(accountRevision)) return result;
       AnalysisEventLedger.recordRemoteMarkReadResult(
-        attemptSequence: sequence,
-        entryIds: [entryId],
+        attemptSequence: attemptSequence,
+        entryIds: entryIds,
         source: auditSource,
-        targetIsRead: false,
+        targetIsRead: targetIsRead,
         success: result is Success<void>,
         durationMs: stopwatch.elapsedMilliseconds,
         statusCode: statusCode,
@@ -603,20 +539,30 @@ class FeedHttp {
     }
 
     try {
-      final response = await Request().delete(
-        ApiConstants.reads,
-        data: FoloApiContract.markUnreadRequest(
-          entryId: entryId,
-          isInbox: isInbox,
-        ),
-      );
+      final response = targetIsRead
+          ? await Request.dio.post(
+              ApiConstants.reads,
+              data: FoloApiContract.markReadRequest(
+                entryIds: entryIds,
+                isInbox: isInbox,
+              ),
+            )
+          : await Request.dio.delete(
+              ApiConstants.reads,
+              data: FoloApiContract.markUnreadRequest(
+                entryId: entryIds.single,
+                isInbox: isInbox,
+              ),
+            );
       final body = _responseMap(response);
       if (response.statusCode == 200 && body != null) {
         if (_isSuccess(body)) {
           return finish(const Success(null), statusCode: response.statusCode);
         }
         return finish(
-          LoadError(_messageOf(body, fallback: '标未读失败')),
+          LoadError(
+            _messageOf(body, fallback: targetIsRead ? '标已读失败' : '标未读失败'),
+          ),
           statusCode: response.statusCode,
           failureKind: 'api_rejected',
         );
@@ -633,7 +579,10 @@ class FeedHttp {
         failureKind: e.type.name,
       );
     } catch (_) {
-      finish(const LoadError('未读同步异常'), failureKind: 'unexpected_exception');
+      finish(
+        LoadError(targetIsRead ? '已读同步异常' : '未读同步异常'),
+        failureKind: 'unexpected_exception',
+      );
       rethrow;
     }
   }
@@ -644,7 +593,7 @@ class FeedHttp {
     required String category,
   }) async {
     try {
-      final response = await Request().patch(
+      final response = await Request.dio.patch(
         ApiConstants.categories,
         data: FoloApiContract.updateCategoryRequest(
           feedIds: feedIds,
@@ -714,8 +663,7 @@ class FeedHttp {
   /// 统一转成可操作的提示，避免误报「URL 无效」。
   static String _normalizeServerMessage(String message) {
     final lowered = message.toLowerCase();
-    if (lowered.contains('feed fetch error') ||
-        lowered.contains('fetch error')) {
+    if (lowered.contains('fetch error')) {
       return 'Folo 暂时无法抓取该订阅源，源站可能阻止服务端访问';
     }
     return message;

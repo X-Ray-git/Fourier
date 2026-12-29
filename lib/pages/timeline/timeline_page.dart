@@ -19,7 +19,6 @@ import '../../common/widgets/app_glass_selection_button.dart';
 import '../../common/widgets/app_glass_sync_button.dart';
 import '../../common/widgets/mac_header_pane.dart';
 import '../../common/widgets/macos_window_drag_area.dart';
-import '../../common/widgets/mobile_blur_app_bar.dart';
 import '../../common/widgets/mobile_edge_fade.dart';
 import '../../common/widgets/mobile_viewport_insets.dart';
 import '../../common/widgets/article_card_chrome.dart';
@@ -27,7 +26,8 @@ import '../../common/widgets/mac_split_article_list_coordinator.dart';
 
 import '../../http/init.dart';
 import '../../models/article.dart';
-import '../../router/app_pages.dart';
+import '../widgets/article_list_chrome.dart';
+import '../widgets/article_navigation.dart';
 import '../../common/widgets/feedback_toast.dart';
 import '../../services/mac_article_shortcut_service.dart';
 import '../../services/article_markdown_export_service.dart';
@@ -291,9 +291,7 @@ class _TimelineAnimationProbe {
 
 /// 时间线页 — 本地文章库（未读/全部/已读）
 class TimelinePage extends StatefulWidget {
-  final bool showAppBar;
-
-  const TimelinePage({super.key, this.showAppBar = true});
+  const TimelinePage({super.key});
 
   @override
   State<TimelinePage> createState() => _TimelinePageState();
@@ -311,7 +309,6 @@ class _TimelinePageState extends State<TimelinePage> {
   late final _refreshPhysics = RefreshAwareScrollPhysics(
     refreshKey: _refreshKey,
   );
-  DateTime? _lastTapTime;
   String? _lastArticleTapEntryId;
   DateTime? _lastArticleTapAt;
   late final MacSplitArticleListCoordinator _listCoordinator;
@@ -326,7 +323,6 @@ class _TimelinePageState extends State<TimelinePage> {
   final Set<String> _silentBatchSelection = {};
   final Map<String, GlobalKey<_TimelineArticleCardHostState>>
   _timelineCardHostKeys = {};
-  final Set<String> _preAnimatedRemovals = {};
   final Map<String, ArticleModel> _preAnimatedRemovalArticles = {};
   final Set<String> _pendingRemovalCompletions = {};
   final Set<String> _pendingAnimatedEntrances = {};
@@ -695,18 +691,8 @@ class _TimelinePageState extends State<TimelinePage> {
     return true;
   }
 
-  void _onAppBarTap() {
-    final now = DateTime.now();
-    if (_lastTapTime != null &&
-        now.difference(_lastTapTime!).inMilliseconds < 300) {
-      _scrollToTop();
-      _lastTapTime = null;
-    } else {
-      _lastTapTime = now;
-    }
-  }
-
   Future<void> _scrollToTop() async {
+    if (!_scrollController.hasClients) return;
     await _scrollController.animateTo(
       0,
       duration: const Duration(milliseconds: 300),
@@ -891,7 +877,6 @@ class _TimelinePageState extends State<TimelinePage> {
       event: 'restore.preparing',
       fields: _timelineProbeFields(article: event.article),
     );
-    _preAnimatedRemovals.remove(entryId);
     _preAnimatedRemovalArticles.remove(entryId);
     _pendingRemovalCompletions.remove(entryId);
     final host = _timelineCardHostKeys[entryId]?.currentState;
@@ -928,6 +913,7 @@ class _TimelinePageState extends State<TimelinePage> {
     final event = _pendingUndoSelectionRestores.remove(entryId);
     if (event == null) return;
     _listCoordinator.restoreSelection(entryId);
+    if (!_TimelineAnimationProbe.enabled) return;
     _TimelineAnimationProbe.log(
       entryId,
       'restore.selection-restored',
@@ -944,6 +930,7 @@ class _TimelinePageState extends State<TimelinePage> {
   }
 
   Map<String, Object?> _timelineProbeFields({ArticleModel? article}) {
+    if (!_TimelineAnimationProbe.enabled) return const {};
     final attachedPositions = _scrollController.positions.length;
     final lastTapAgeMs = _lastArticleTapAt == null
         ? -1
@@ -1039,30 +1026,38 @@ class _TimelinePageState extends State<TimelinePage> {
           _timelineProbeFields(article: article),
         );
         if (!article.isRead) {
-          final before = controller.articles.length;
+          final before = _TimelineAnimationProbe.enabled
+              ? controller.articles.length
+              : 0;
           final future = UndoService.markAsRead(
             article,
             showSuccess: false,
             deferTimelineVisualUpdate: true,
           );
-          _TimelineAnimationProbe.log(article.entryId, 'mark-read.dispatched', {
-            'before': before,
-            'after': controller.articles.length,
-            'listVersion': controller.timelineListResetVersion,
-          });
           unawaited(future);
-          unawaited(
-            SchedulerBinding.instance.endOfFrame.then((_) {
-              _TimelineAnimationProbe.log(
-                article.entryId,
-                'visual-update.frame-boundary',
-                {
-                  'count': controller.articles.length,
-                  'listVersion': controller.timelineListResetVersion,
-                },
-              );
-            }),
-          );
+          if (_TimelineAnimationProbe.enabled) {
+            _TimelineAnimationProbe.log(
+              article.entryId,
+              'mark-read.dispatched',
+              {
+                'before': before,
+                'after': controller.articles.length,
+                'listVersion': controller.timelineListResetVersion,
+              },
+            );
+            unawaited(
+              SchedulerBinding.instance.endOfFrame.then((_) {
+                _TimelineAnimationProbe.log(
+                  article.entryId,
+                  'visual-update.frame-boundary',
+                  {
+                    'count': controller.articles.length,
+                    'listVersion': controller.timelineListResetVersion,
+                  },
+                );
+              }),
+            );
+          }
         } else {
           _TimelineAnimationProbe.log(article.entryId, 'mark-read.skipped');
         }
@@ -1097,6 +1092,7 @@ class _TimelinePageState extends State<TimelinePage> {
       _timelineProbeFields(article: article),
     );
     _listCoordinator.onRemoveStart(article);
+    if (!_TimelineAnimationProbe.enabled) return;
     scheduleMicrotask(() {
       _TimelineAnimationProbe.log(article.entryId, 'remove.microtask');
     });
@@ -1109,7 +1105,6 @@ class _TimelinePageState extends State<TimelinePage> {
   }
 
   void _handleTimelineRemoveEnd(ArticleModel article) {
-    _preAnimatedRemovals.remove(article.entryId);
     _preAnimatedRemovalArticles.remove(article.entryId);
     _pendingRemovalCompletions.remove(article.entryId);
     _timelineCardHostKeys.remove(article.entryId);
@@ -1156,7 +1151,6 @@ class _TimelinePageState extends State<TimelinePage> {
     }
     if (article == null) return;
     _preAnimatedRemovalArticles[entryId] = article;
-    _preAnimatedRemovals.add(entryId);
     final host = _timelineCardHostKeys[entryId]?.currentState;
     host?.animateOut();
   }
@@ -1177,7 +1171,6 @@ class _TimelinePageState extends State<TimelinePage> {
           (article) => article.entryId == entryId,
         );
         if (restored) {
-          _preAnimatedRemovals.remove(entryId);
           _preAnimatedRemovalArticles.remove(entryId);
           _timelineCardHostKeys[entryId]?.currentState?.restore();
           return;
@@ -1190,7 +1183,12 @@ class _TimelinePageState extends State<TimelinePage> {
     }
   }
 
-  void _handleMacReadShortcut() {
+  void _handleMacReadShortcut() =>
+      _handleMacArticleShortcut(misclassify: false);
+  void _handleMacMisclassifyShortcut() =>
+      _handleMacArticleShortcut(misclassify: true);
+
+  void _handleMacArticleShortcut({required bool misclassify}) {
     if (_isHandlingMacReadShortcut) return;
 
     final currentSelected = controller.selectedArticle.value;
@@ -1202,10 +1200,14 @@ class _TimelinePageState extends State<TimelinePage> {
     final current = currentIndex >= 0
         ? controller.allArticles[currentIndex]
         : currentSelected;
-
+    if (misclassify && (current.isRead || current.isRejectedByAi)) return;
     _TimelineAnimationProbe.begin(
       current.entryId,
-      source: current.isRead ? 'keyM.restoreUnread' : 'keyM.markRead',
+      source: misclassify
+          ? 'keyN.misclassify'
+          : current.isRead
+          ? 'keyM.restoreUnread'
+          : 'keyM.markRead',
       event: 'action.detected',
       fields: _timelineProbeFields(article: current),
     );
@@ -1224,6 +1226,7 @@ class _TimelinePageState extends State<TimelinePage> {
       } else {
         controller.markAsUnreadLocal(current.entryId);
       }
+      if (!_TimelineAnimationProbe.enabled) return;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         _TimelineAnimationProbe.log(
@@ -1242,83 +1245,10 @@ class _TimelinePageState extends State<TimelinePage> {
         controller.selectedMode.value == TimelineViewMode.unread;
     if (expectsRemoval) {
       if (!_listCoordinator.beginRemoval(current.entryId)) {
-        _TimelineAnimationProbe.log(current.entryId, 'coordinator.rejected');
-        _TimelineAnimationProbe.finish(current.entryId);
-        return;
-      }
-      _stageTimelineCardExit(current.entryId);
-    } else {
-      _selectRelativeArticle(1, scrollTo: false);
-    }
-    _TimelineAnimationProbe.log(
-      current.entryId,
-      expectsRemoval ? 'selection.held-for-removal' : 'selection.advanced',
-      _timelineProbeFields(article: current),
-    );
-
-    UndoService.applyReadLocally(
-      current,
-      deferTimelineVisualUpdate: expectsRemoval,
-    );
-    _TimelineAnimationProbe.log(
-      current.entryId,
-      'mark-read.dispatched',
-      _timelineProbeFields(article: current),
-    );
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      _TimelineAnimationProbe.log(
-        current.entryId,
-        'action.next-frame',
-        _timelineProbeFields(article: current),
-      );
-    });
-    Future<void>.delayed(const Duration(milliseconds: 250), () {
-      if (!mounted) return;
-      _TimelineAnimationProbe.log(
-        current.entryId,
-        'action.after-250ms',
-        _timelineProbeFields(article: current),
-      );
-    });
-  }
-
-  void _handleMacMisclassifyShortcut() {
-    if (_isHandlingMacReadShortcut) return;
-
-    final currentSelected = controller.selectedArticle.value;
-    if (currentSelected == null) return;
-
-    final currentIndex = controller.allArticles.indexWhere(
-      (article) => article.entryId == currentSelected.entryId,
-    );
-    final current = currentIndex >= 0
-        ? controller.allArticles[currentIndex]
-        : currentSelected;
-
-    if (current.isRead || current.isRejectedByAi) return;
-
-    _TimelineAnimationProbe.begin(
-      current.entryId,
-      source: 'keyN.misclassify',
-      event: 'action.detected',
-      fields: _timelineProbeFields(article: current),
-    );
-
-    _isHandlingMacReadShortcut = true;
-    Future<void>.delayed(const Duration(milliseconds: 220), () {
-      if (!mounted) return;
-      _isHandlingMacReadShortcut = false;
-    });
-
-    final expectsRemoval =
-        controller.selectedMode.value == TimelineViewMode.unread;
-    if (expectsRemoval) {
-      if (!_listCoordinator.beginRemoval(current.entryId)) {
         _TimelineAnimationProbe.log(
           current.entryId,
           'coordinator.rejected',
-          _timelineProbeFields(article: current),
+          misclassify ? _timelineProbeFields(article: current) : const {},
         );
         _TimelineAnimationProbe.finish(current.entryId);
         return;
@@ -1333,14 +1263,22 @@ class _TimelinePageState extends State<TimelinePage> {
       _timelineProbeFields(article: current),
     );
 
-    UndoService.applyMisclassify(
-      current,
-      reject: true,
-      deferTimelineVisualUpdate: expectsRemoval,
-    );
+    if (misclassify) {
+      UndoService.applyMisclassify(
+        current,
+        reject: true,
+        deferTimelineVisualUpdate: expectsRemoval,
+      );
+    } else {
+      UndoService.applyReadLocally(
+        current,
+        deferTimelineVisualUpdate: expectsRemoval,
+      );
+    }
+    if (!_TimelineAnimationProbe.enabled) return;
     _TimelineAnimationProbe.log(
       current.entryId,
-      'misclassify.dispatched',
+      misclassify ? 'misclassify.dispatched' : 'mark-read.dispatched',
       _timelineProbeFields(article: current),
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1389,19 +1327,6 @@ class _TimelinePageState extends State<TimelinePage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      extendBodyBehindAppBar: !Platform.isMacOS && widget.showAppBar,
-      appBar: widget.showAppBar
-          ? (Platform.isMacOS
-                ? null
-                : MobileBlurAppBar(
-                    blurBackground: false,
-                    clipBehavior: Clip.none,
-                    title: GestureDetector(
-                      onTap: _onAppBarTap,
-                      child: const Text('时间线'),
-                    ),
-                  ))
-          : null,
       body: Obx(() {
         final state = controller.loadingState.value;
 
@@ -1494,9 +1419,6 @@ class _TimelinePageState extends State<TimelinePage> {
           );
         }
 
-        if (widget.showAppBar) {
-          return MobileEdgeFadeStack(child: content);
-        }
         return content;
       }),
     );
@@ -1509,20 +1431,17 @@ class _TimelinePageState extends State<TimelinePage> {
             key: _refreshKey,
             edgeOffset: MediaQuery.paddingOf(context).top,
             displacement: 20,
-            onRefresh: () async {
-              await controller.loadFeedsThenArticles();
-            },
+            onRefresh: controller.loadFeedsThenArticles,
             child: _buildListView(context),
           );
   }
 
   Widget _buildListView(BuildContext context) {
     return Obx(() {
-      Widget content;
       if (Platform.isMacOS) {
         final articles = controller.articles.toList(growable: false);
         _scheduleCompletedTimelineRemovals(articles);
-        content = ScrollbarTheme(
+        return ScrollbarTheme(
           data: MacGlassScrollbarStyle.articlePaneTheme(context),
           child: Padding(
             padding: MacArticleListChrome.viewportPadding,
@@ -1538,133 +1457,79 @@ class _TimelinePageState extends State<TimelinePage> {
                     padding: MacArticleListChrome.contentPadding(context),
                     itemCount: articles.length,
                     findChildIndexCallback: (key) {
-                      if (key is! ValueKey<_TimelineRowIdentity>) return null;
-                      final entryId = key.value.entryId;
+                      if (key is! _TimelineRowKey) return null;
+                      final entryId = key.value;
                       final index = articles.indexWhere(
                         (article) => article.entryId == entryId,
                       );
                       return index < 0 ? null : index;
                     },
-                    itemBuilder: (context, index) {
-                      return _buildAnimatedTimelineItem(
-                        context,
-                        articles[index],
-                        index,
-                        kAlwaysCompleteAnimation,
-                      );
-                    },
+                    itemBuilder: (context, index) =>
+                        _buildAnimatedTimelineItem(articles[index]),
                   ),
                 ),
                 if (articles.isEmpty)
                   Positioned.fill(
                     child: DelayedVisibility(
                       visible: articles.isEmpty,
-                      delay: const Duration(milliseconds: 220),
-                      child: _EmptyView(
-                        message: controller.emptyMessage,
-                        onRetry: controller.loadFeedsThenArticles,
-                      ),
+                      child: _EmptyView(message: controller.emptyMessage),
                     ),
                   ),
               ],
             ),
           ),
         );
-      } else if (controller.articles.isEmpty) {
-        content = ListView(
+      }
+      final padding = EdgeInsets.only(
+        top:
+            MobileViewportInsets.listTopInset(
+              context,
+              bodyExtendsBehindAppBar: true,
+            ).top +
+            mobileEdgeListTopPadding,
+        bottom:
+            MobileViewportInsets.listBottomInset(context).bottom +
+            mobileEdgeBottomTransitionExtent,
+      );
+      if (controller.articles.isEmpty) {
+        return ListView(
           physics: _refreshPhysics,
-          padding: EdgeInsets.only(
-            top:
-                MobileViewportInsets.listTopInset(
-                  context,
-                  bodyExtendsBehindAppBar: true,
-                ).top +
-                mobileEdgeListTopPadding,
-            bottom:
-                MobileViewportInsets.listBottomInset(context).bottom +
-                mobileEdgeBottomTransitionExtent,
-          ),
+          padding: padding,
           children: [
             Padding(
               padding: const EdgeInsets.only(top: 64),
-              child: _EmptyView(
-                message: controller.emptyMessage,
-                onRetry: controller.loadFeedsThenArticles,
-              ),
+              child: _EmptyView(message: controller.emptyMessage),
             ),
           ],
         );
-      } else {
-        content = ListView.builder(
-          physics: _refreshPhysics,
-          controller: _scrollController,
-          padding: EdgeInsets.only(
-            top:
-                MobileViewportInsets.listTopInset(
-                  context,
-                  bodyExtendsBehindAppBar: true,
-                ).top +
-                mobileEdgeListTopPadding,
-            bottom:
-                MobileViewportInsets.listBottomInset(context).bottom +
-                mobileEdgeBottomTransitionExtent,
-          ),
-          itemCount: controller.articles.length,
-          itemBuilder: (context, index) {
-            final articleIndex = index;
-            final article = controller.articles[articleIndex];
-            final articleKey = _itemKeys.putIfAbsent(
-              article.entryId,
-              () => GlobalKey(),
-            );
-            return ArticleCard(
-              key: articleKey,
-              article: article,
-              isSelected: false,
-              onTap: () {
-                final sequence = controller.articles.toList();
-                // PageView 索引按 entryId 重新查找，禁止使用可能已过期的
-                // 旧下标（点击前固定当前可见顺序）。
-                final resolvedIndex = sequence.indexWhere(
-                  (candidate) => candidate.entryId == article.entryId,
-                );
-                Get.toNamed(
-                  Routes.article,
-                  arguments: {
-                    'article': article,
-                    'sequence': sequence,
-                    'index': resolvedIndex < 0 ? 0 : resolvedIndex,
-                  },
-                );
-              },
-            );
-          },
-        );
       }
-
-      return content;
+      return ListView.builder(
+        physics: _refreshPhysics,
+        controller: _scrollController,
+        padding: padding,
+        itemCount: controller.articles.length,
+        itemBuilder: (context, index) {
+          final article = controller.articles[index];
+          final articleKey = _listCoordinator.itemKeyFor(article.entryId);
+          return ArticleCard(
+            key: articleKey,
+            article: article,
+            onTap: () => openArticleFromList(article, controller.articles),
+          );
+        },
+      );
     });
   }
 
-  Widget _buildAnimatedTimelineItem(
-    BuildContext context,
-    ArticleModel article,
-    int index,
-    Animation<double> animation,
-  ) {
-    final articleKey = _itemKeys.putIfAbsent(
-      article.entryId,
-      () => GlobalKey(),
-    );
+  Widget _buildAnimatedTimelineItem(ArticleModel article) {
+    final articleKey = _listCoordinator.itemKeyFor(article.entryId);
     final hostKey = _timelineCardHostKeys.putIfAbsent(
       article.entryId,
       () => GlobalKey<_TimelineArticleCardHostState>(),
     );
     final animateEntrance = _pendingAnimatedEntrances.remove(article.entryId);
     return KeyedSubtree(
-      key: ValueKey<_TimelineRowIdentity>(
-        _TimelineRowIdentity(article.entryId),
-      ),
+      key: _TimelineRowKey(article.entryId),
       child: Obx(() {
         final selectedId = controller.selectedArticle.value?.entryId;
         return _TimelineArticleCardHost(
@@ -1687,18 +1552,8 @@ class _TimelinePageState extends State<TimelinePage> {
   }
 }
 
-class _TimelineRowIdentity {
-  const _TimelineRowIdentity(this.entryId);
-
-  final String entryId;
-
-  @override
-  bool operator ==(Object other) {
-    return other is _TimelineRowIdentity && other.entryId == entryId;
-  }
-
-  @override
-  int get hashCode => entryId.hashCode;
+class _TimelineRowKey extends ValueKey<String> {
+  const _TimelineRowKey(super.value);
 }
 
 /// Owns the only transition layer used by a macOS timeline row.
@@ -1959,7 +1814,7 @@ class _TimelineArticleCardHostState extends State<_TimelineArticleCardHost>
   }
 }
 
-// ─── 优雅的加载骨架屏（与新版卡片像素级对齐） ───
+// 骨架屏与文章卡片对齐。
 
 class _LocalTimelineSkeleton extends StatelessWidget {
   final bool bodyExtendsBehindAppBar;
@@ -1992,20 +1847,28 @@ class _LocalTimelineSkeleton extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _SkeletonBlock(width: double.infinity, height: 18),
+                const ArticleSkeletonBlock(width: double.infinity, height: 18),
                 const SizedBox(height: 10),
-                _SkeletonBlock(
+                ArticleSkeletonBlock(
                   width: MediaQuery.of(context).size.width * 0.6,
                   height: 18,
                 ),
                 const SizedBox(height: 20),
                 Row(
                   children: [
-                    _SkeletonBlock(width: 48, height: 20, borderRadius: 10),
+                    const ArticleSkeletonBlock(
+                      width: 48,
+                      height: 20,
+                      borderRadius: 10,
+                    ),
                     const SizedBox(width: 8),
-                    _SkeletonBlock(width: 48, height: 20, borderRadius: 10),
+                    const ArticleSkeletonBlock(
+                      width: 48,
+                      height: 20,
+                      borderRadius: 10,
+                    ),
                     const Spacer(),
-                    _SkeletonBlock(width: 64, height: 14),
+                    const ArticleSkeletonBlock(width: 64, height: 14),
                   ],
                 ),
               ],
@@ -2016,32 +1879,6 @@ class _LocalTimelineSkeleton extends StatelessWidget {
     );
   }
 }
-
-class _SkeletonBlock extends StatelessWidget {
-  final double width;
-  final double height;
-  final double borderRadius;
-
-  const _SkeletonBlock({
-    required this.width,
-    required this.height,
-    this.borderRadius = 4,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: width,
-      height: height,
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(borderRadius),
-      ),
-    );
-  }
-}
-
-// ─── 优雅的错误页 ───
 
 class _ErrorView extends StatelessWidget {
   final String? message;
@@ -2113,13 +1950,9 @@ class _ErrorView extends StatelessWidget {
   }
 }
 
-// ─── 优雅的空状态页 ───
-
 class _EmptyView extends StatelessWidget {
   final String? message;
-  final VoidCallback? onRetry;
-
-  const _EmptyView({this.message, this.onRetry});
+  const _EmptyView({this.message});
 
   @override
   Widget build(BuildContext context) {
@@ -2167,8 +2000,7 @@ class _EmptyView extends StatelessWidget {
 
 // ─── macOS 时间线上下文 AppBar ──────────────────
 
-class _MacTimelineAppBar extends StatelessWidget
-    implements PreferredSizeWidget {
+class _MacTimelineAppBar extends StatelessWidget {
   final TimelineController controller;
   final bool batchMode;
   final bool batchProcessing;
@@ -2188,9 +2020,6 @@ class _MacTimelineAppBar extends StatelessWidget
     required this.onToggleAll,
     required this.onBatchAction,
   });
-
-  @override
-  Size get preferredSize => const Size.fromHeight(kToolbarHeight);
 
   @override
   Widget build(BuildContext context) {
@@ -2227,9 +2056,7 @@ class _MacTimelineAppBar extends StatelessWidget
         final feed = sub.allFeeds.firstWhereOrNull((f) => f.feedId == feedId);
         if (feed != null) {
           title = feed.title;
-          final unread = controller.articles.where((a) => !a.isRead).length;
-          final total = controller.articles.length;
-          subtitle = unread > 0 ? '$unread 篇未读 · $total 篇当前列表' : '$total 篇当前列表';
+          subtitle = articleListSubtitle(controller.articles);
         }
       } else if (!batchMode && category != null) {
         title = category;
@@ -2470,44 +2297,18 @@ extension _TimelineSortModeUi on TimelineSortMode {
   };
 }
 
-class _MacSyncButton extends StatefulWidget {
+class _MacSyncButton extends StatelessWidget {
   final TimelineController controller;
   final ColorScheme colorScheme;
 
   const _MacSyncButton({required this.controller, required this.colorScheme});
 
   @override
-  State<_MacSyncButton> createState() => _MacSyncButtonState();
-}
-
-class _MacSyncButtonState extends State<_MacSyncButton> {
-  StreamSubscription? _syncSub;
-  bool _syncing = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _syncSub = widget.controller.isSyncing.listen(_syncSpinAnimation);
-    _syncSpinAnimation(widget.controller.isSyncing.value);
-  }
-
-  void _syncSpinAnimation(bool syncing) {
-    if (!mounted) return;
-    setState(() => _syncing = syncing);
-  }
-
-  @override
-  void dispose() {
-    _syncSub?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AppGlassSyncButton(
-      syncing: _syncing,
-      onPressed: widget.controller.loadFeedsThenArticles,
-      syncingColor: widget.colorScheme.primary,
-    );
-  }
+  Widget build(BuildContext context) => Obx(
+    () => AppGlassSyncButton(
+      syncing: controller.isSyncing.value,
+      onPressed: controller.loadFeedsThenArticles,
+      syncingColor: colorScheme.primary,
+    ),
+  );
 }

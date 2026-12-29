@@ -4,10 +4,9 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(AppLicenseService.register);
 
   test('registers bundled project and third-party licenses', () async {
-    AppLicenseService.register();
-
     final entries = await LicenseRegistry.licenses.toList();
     final packages = entries.expand((entry) => entry.packages).toSet();
 
@@ -29,11 +28,22 @@ void main() {
   });
 
   test('builds a sorted package catalog without duplicate text', () async {
+    LicenseRegistry.addLicense(() async* {
+      for (final text in ['first', 'second', 'first']) {
+        yield LicenseEntryWithLineBreaks(['alpha-test'], text);
+      }
+    });
     final records = await AppLicenseService.loadCatalog();
+    final names = records.map((record) => record.packageName).toList();
 
     expect(records, isNotEmpty);
-    expect(records.first.packageName, 'Fourier');
-    expect(records.map((record) => record.packageName), contains('PiliPlus'));
+    expect(names.first, 'Fourier');
+    expect(names, contains('PiliPlus'));
+    expect(names.toSet(), hasLength(names.length));
+    final remaining = names.skip(1).map((name) => name.toLowerCase());
+    expect(remaining, orderedEquals(remaining.toList()..sort()));
     expect(records.every((record) => record.text.trim().isNotEmpty), isTrue);
+    final sample = records.singleWhere((r) => r.packageName == 'alpha-test');
+    expect(sample.text, 'first\n\n---\n\nsecond');
   });
 }

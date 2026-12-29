@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "build": "vite build && node ./copy-index.mjs",
+    "test": "node --test test/*.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

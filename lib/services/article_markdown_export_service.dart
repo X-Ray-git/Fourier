@@ -189,8 +189,7 @@ class _ArticleMarkdownExporter {
 
   String _listToMarkdown(String html) {
     final fragment = html_parser.parseFragment(html);
-    final rootList =
-        fragment.querySelector('ol') ?? fragment.querySelector('ul');
+    final rootList = fragment.querySelector('ol, ul');
     if (rootList == null) {
       return _normalizeInlineSpacing(fragment.text ?? '');
     }
@@ -213,7 +212,8 @@ class _ArticleMarkdownExporter {
         .map((entry) {
           final marker = ordered ? '${entry.key + 1}. ' : '- ';
           final text = _nodesToMarkdown(entry.value.nodes).trim();
-          return '$marker${text.replaceAll('\n', '\n  ')}';
+          final indent = ' ' * marker.length;
+          return '$marker${text.replaceAll('\n', '\n$indent')}';
         })
         .join('\n');
   }
@@ -230,21 +230,18 @@ class _ArticleMarkdownExporter {
         })
         .where((row) => row.isNotEmpty)
         .toList();
-    if (rows.isEmpty) return _htmlToMarkdown(html);
+    if (rows.isEmpty) return _normalizeInlineSpacing(fragment.text ?? '');
 
     final columnCount = rows
         .map((row) => row.length)
         .fold<int>(0, (max, length) => math.max(max, length));
-    if (columnCount == 0) return '';
 
     List<String> pad(List<String> row) {
       return [...row, for (var i = row.length; i < columnCount; i++) ''];
     }
 
     final header = pad(rows.first);
-    final bodyRows = rows.length > 1
-        ? rows.skip(1).map(pad)
-        : const Iterable<List<String>>.empty();
+    final bodyRows = rows.skip(1).map(pad);
     final buffer = StringBuffer();
     buffer.writeln('| ${header.join(' | ')} |');
     buffer.writeln('| ${List.filled(columnCount, '---').join(' | ')} |');
@@ -282,7 +279,7 @@ class _ArticleMarkdownExporter {
       'blockquote' => _blockquoteToMarkdown(node.innerHtml),
       'a' => _linkToMarkdown(node),
       'img' => _imageElementToMarkdown(node),
-      'ul' || 'ol' => _listToMarkdown(node.outerHtml),
+      'ul' || 'ol' => '\n${_listToMarkdown(node.outerHtml)}\n',
       'table' => _tableToMarkdown(node.outerHtml),
       'hr' => '\n---\n',
       _ => childText(),

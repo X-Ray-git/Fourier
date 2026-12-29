@@ -1,9 +1,9 @@
-import 'dart:convert';
+import 'video_embed_document.dart';
 
 class YouTubeEmbedInfo {
   const YouTubeEmbedInfo._(this.videoId);
 
-  static const clientBaseUrl = 'https://github.com/X-Ray-git/Fourier/';
+  static const clientBaseUrl = videoEmbedClientBaseUrl;
 
   final String videoId;
 
@@ -16,34 +16,8 @@ class YouTubeEmbedInfo {
     const {'autoplay': '1', 'playsinline': '1', 'rel': '0', 'enablejsapi': '1'},
   );
 
-  String get embedDocument {
-    final escapedUrl = const HtmlEscape(
-      HtmlEscapeMode.attribute,
-    ).convert(embedUri.toString());
-    return '''
-<!doctype html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-  <meta name="referrer" content="strict-origin-when-cross-origin">
-  <style>
-    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
-    iframe { display: block; width: 100%; height: 100%; border: 0; }
-  </style>
-</head>
-<body>
-  <iframe
-    src="$escapedUrl"
-    title="YouTube video player"
-    allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
-    allowfullscreen
-    referrerpolicy="strict-origin-when-cross-origin">
-  </iframe>
-</body>
-</html>
-''';
-  }
+  String get embedDocument =>
+      buildVideoEmbedDocument(embedUri, title: 'YouTube video player');
 
   static YouTubeEmbedInfo? tryParse(String? rawUrl) {
     if (rawUrl == null || rawUrl.trim().isEmpty) return null;

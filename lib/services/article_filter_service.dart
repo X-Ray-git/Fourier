@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
 import '../models/article.dart';
@@ -8,7 +7,9 @@ import '../utils/article_content_utils.dart';
 import '../utils/storage.dart';
 import 'subscription_catalog_service.dart';
 import 'article_visual_context_service.dart';
+import 'llm_client.dart';
 import 'llm_config.dart';
+import 'llm_operation.dart';
 import 'llm_failure_policy.dart';
 import 'llm_multimodal_protocol.dart';
 import 'llm_usage_ledger.dart';
@@ -23,35 +24,16 @@ class FilterResult {
 
 /// AI 文章过滤服务 — 使用 DeepSeek JSON Output 判定是否过滤
 abstract final class ArticleFilterService {
-  static const String _apiBase = 'https://api.deepseek.com';
-  static const Duration _timeout = Duration(seconds: 120);
-
-  static final Dio _dio = Dio(
-    BaseOptions(
-      baseUrl: _apiBase,
-      connectTimeout: _timeout,
-      receiveTimeout: _timeout,
-      sendTimeout: _timeout,
-    ),
-  );
+  static final _client = LlmClient(timeout: const Duration(seconds: 120));
 
   @visibleForTesting
-  static Future<Response<dynamic>> Function(
-    String path, {
-    Object? data,
-    Options? options,
-  })?
-  debugPostOverride;
+  static LlmPost? debugPostOverride;
 
   @visibleForTesting
   static Future<void> Function(Duration duration)? debugRetryDelayOverride;
 
   static String getApiKey() {
     return GStorage.setting.get('deepseek_api_key', defaultValue: '') as String;
-  }
-
-  static void setApiKey(String key) {
-    GStorage.setting.put('deepseek_api_key', key);
   }
 
   /// 获取当前 prompt。已保存或导入的值始终优先于代码默认值。
@@ -72,9 +54,13 @@ abstract final class ArticleFilterService {
   static Future<FilterResult> filterArticle(
     ArticleModel article, {
     bool automatic = false,
+    LlmOperation? operation,
   }) async {
+    final task = operation ?? LlmOperation();
+    task.ensureCurrent();
     if (!automatic) {
       await LlmAutoRetryBlockService.clear(LlmTaskType.filter, article.entryId);
+      task.ensureCurrent();
     }
     final apiKey = getApiKey();
     if (apiKey.isEmpty) {
@@ -112,6 +98,7 @@ abstract final class ArticleFilterService {
     List<String>? inlineImages;
 
     for (var attempt = 1; attempt <= totalAttempts; attempt++) {
+      task.ensureCurrent();
       final config = LlmConfig.loadFilter();
       try {
         final parsed = await _requestJson(
@@ -127,6 +114,7 @@ abstract final class ArticleFilterService {
             articlePayload: articlePayload,
           ),
         );
+        task.ensureCurrent();
         final textResult = _filterResultFromJson(parsed);
         final handoffValue = parsed['needs_visual_context'];
         final needsVisualContext =
@@ -142,7 +130,9 @@ abstract final class ArticleFilterService {
           inlineImages ??= await ArticleVisualContextService.loadInlineImages(
             article.entryId,
             visualContext.imageUrls,
+            operation: task,
           );
+          task.ensureCurrent();
           final visionParsed = await _requestJson(
             apiKey: apiKey,
             articleId: article.entryId,
@@ -157,15 +147,22 @@ abstract final class ArticleFilterService {
               imageUrls: inlineImages,
             ),
           );
+          task.ensureCurrent();
           return _filterResultFromJson(visionParsed);
-        } catch (_) {
-          if (attempt < totalAttempts) rethrow;
+        } catch (error) {
+          if (!task.isCurrent) rethrow;
+          // 视觉阶段拒绝时证据不足，和重试耗尽一样保留文章，不阻断后续过滤。
+          if (attempt < totalAttempts &&
+              LlmFailurePolicy.classify(error) == null) {
+            rethrow;
+          }
           return const FilterResult(
             shouldReject: false,
             reason: '视觉信息暂不可用，证据不足，已保留',
           );
         }
       } catch (error) {
+        if (!task.isCurrent) rethrow;
         final failure = LlmFailurePolicy.classify(error);
         if (failure != null) {
           await LlmAutoRetryBlockService.block(
@@ -197,12 +194,6 @@ abstract final class ArticleFilterService {
     required String protocol,
     required List<Map<String, dynamic>> messages,
   }) async {
-    final requestBody = <String, dynamic>{
-      'messages': messages,
-      'response_format': {'type': 'json_object'},
-      'stream': false,
-      ...config.toRequestBody(),
-    };
     final trace = LlmRequestTrace(
       task: LlmTaskType.filter,
       config: config,
@@ -212,30 +203,13 @@ abstract final class ArticleFilterService {
     );
 
     try {
-      final options = Options(
-        headers: {
-          'Authorization': 'Bearer $apiKey',
-          'Content-Type': 'application/json',
-        },
+      final response = await _client.send(
+        trace: trace,
+        apiKey: apiKey,
+        messages: messages,
+        postOverride: debugPostOverride,
       );
-      final postOverride = debugPostOverride;
-      final response = postOverride != null
-          ? await postOverride(
-              '/chat/completions',
-              data: requestBody,
-              options: options,
-            )
-          : await _dio.post(
-              '/chat/completions',
-              data: requestBody,
-              options: options,
-            );
-      await trace.recordResponse(
-        response.data,
-        httpStatus: response.statusCode,
-      );
-
-      final data = response.data as Map<String, dynamic>?;
+      final data = response as Map<String, dynamic>?;
       final choices = data?['choices'] as List<dynamic>?;
       if (choices == null || choices.isEmpty) {
         throw StateError('DeepSeek returned empty response');
@@ -249,18 +223,8 @@ abstract final class ArticleFilterService {
         throw StateError('DeepSeek returned empty filter result');
       }
 
-      var raw = content.trim();
-      if (raw.startsWith('```')) {
-        raw = raw.replaceFirst(RegExp(r'^```(?:json)?\s*'), '');
-        raw = raw.replaceFirst(RegExp(r'\s*```$'), '');
-      }
-      final first = raw.indexOf('{');
-      final last = raw.lastIndexOf('}');
-      if (first >= 0 && last > first) {
-        raw = raw.substring(first, last + 1);
-      }
-
-      final parsed = jsonDecode(raw) as Map<String, dynamic>;
+      final parsed =
+          jsonDecode(normalizeLlmJson(content)) as Map<String, dynamic>;
       await trace.complete();
       return parsed;
     } catch (error) {

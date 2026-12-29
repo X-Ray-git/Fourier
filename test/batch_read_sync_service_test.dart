@@ -45,28 +45,30 @@ void main() {
     expect(result.unchangedArticles, hasLength(51));
   });
 
-  test(
-    'failed compensation reports the articles left changed remotely',
-    () async {
-      final articles = List.generate(51, article);
-      var readCalls = 0;
+  for (final failedId in ['0', '7']) {
+    test(
+      'failed compensation leaves article $failedId changed remotely',
+      () async {
+        final articles = List.generate(51, article);
+        var readCalls = 0;
 
-      final result = await BatchReadSyncService.transition(
-        articles,
-        targetIsRead: true,
-        markRead: (_, {required isInbox}) async => ++readCalls == 1,
-        markUnread: (item) async => item.entryId != '0',
-      );
+        final result = await BatchReadSyncService.transition(
+          articles,
+          targetIsRead: true,
+          markRead: (_, {required isInbox}) async => ++readCalls == 1,
+          markUnread: (item) async => item.entryId != failedId,
+        );
 
-      expect(result.operationSucceededIds, hasLength(50));
-      expect(result.compensationSucceededIds, hasLength(49));
-      expect(result.compensationFailedArticles.map((item) => item.entryId), [
-        '0',
-      ]);
-      expect(result.changedArticles.map((item) => item.entryId), ['0']);
-      expect(result.unchangedArticles, hasLength(50));
-    },
-  );
+        expect(result.operationSucceededIds, hasLength(50));
+        expect(result.compensationSucceededIds, hasLength(49));
+        expect(result.compensationFailedArticles.map((item) => item.entryId), [
+          failedId,
+        ]);
+        expect(result.changedArticles.map((item) => item.entryId), [failedId]);
+        expect(result.unchangedArticles, hasLength(50));
+      },
+    );
+  }
 
   test(
     'partial markUnread during undo tracks the final unread subset',
@@ -86,21 +88,6 @@ void main() {
       expect(result.unchangedArticles.map((item) => item.entryId), ['1']);
     },
   );
-
-  test('partial markRead during redo tracks compensation failures', () async {
-    final articles = List.generate(51, article);
-    var readCalls = 0;
-
-    final result = await BatchReadSyncService.transition(
-      articles,
-      targetIsRead: true,
-      markRead: (_, {required isInbox}) async => ++readCalls == 1,
-      markUnread: (item) async => item.entryId != '7',
-    );
-
-    expect(result.changedArticles.map((item) => item.entryId), ['7']);
-    expect(result.unchangedArticles, hasLength(50));
-  });
 
   test(
     'mixed inbox groups compensate an earlier group when the next fails',

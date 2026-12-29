@@ -119,7 +119,6 @@ void main() {
       await FoloRequestMetadata.init();
       metadataInitialized = true;
     }
-    Request();
     Request.dio.interceptors.clear();
   });
   tearDown(() async {

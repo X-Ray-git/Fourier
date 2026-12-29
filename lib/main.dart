@@ -17,7 +17,6 @@ import 'common/liquid_glass/liquid_glass.dart';
 import 'common/widgets/loading_widget.dart';
 import 'common/widgets/macos_app_menu.dart';
 import 'common/widgets/no_overscroll_indicator_behavior.dart';
-import 'http/init.dart';
 import 'router/app_pages.dart';
 import 'pages/main/main_controller.dart';
 import 'pages/timeline/timeline_controller.dart';
@@ -88,7 +87,6 @@ void main() async {
   // 扩大全局图片内存缓存池到 300MB，解决长列表大图滚动时由于频繁换入换出导致的解码掉帧问题
   PaintingBinding.instance.imageCache.maximumSizeBytes = 1024 * 1024 * 300;
 
-  // 初始化存储
   await GStorage.init();
   ImageNetworkCache.initialize();
   unawaited(ImageNetworkCache.maintainFiles());
@@ -99,10 +97,6 @@ void main() async {
   await AppVersionService.init();
   await FoloRequestMetadata.init();
 
-  // 初始化网络请求
-  Request();
-
-  // 注册服务
   Get.put(AccountService());
 
   // 设置状态栏样式 (全局透明)
@@ -114,10 +108,8 @@ void main() async {
     ),
   );
 
-  // 设置沉浸式状态栏
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
 
-  // 设置高帧率（Android）
   if (Platform.isAndroid) {
     try {
       await FlutterDisplayMode.setHighRefreshRate();
@@ -127,7 +119,6 @@ void main() async {
   }
 
   // macOS 窗口先在隐藏状态完成配置，首帧栅格化后再一次性显示。
-  var shouldShowMacWindow = false;
   if (Platform.isMacOS) {
     await LiquidGlassWidgets.initialize();
     await windowManager.ensureInitialized();
@@ -142,13 +133,12 @@ void main() async {
     );
     await windowManager.waitUntilReadyToShow(windowOptions);
     await windowManager.setMovable(false);
-    shouldShowMacWindow = true;
   }
 
   runApp(const FourierApp());
   unawaited(MacosEnergyDiagnosticService.initialize());
 
-  if (shouldShowMacWindow) {
+  if (Platform.isMacOS) {
     try {
       await binding.waitUntilFirstFrameRasterized.timeout(
         const Duration(seconds: 5),
@@ -160,7 +150,6 @@ void main() async {
   }
 }
 
-/// 应用入口
 class FourierApp extends StatelessWidget {
   const FourierApp({super.key});
 
@@ -185,7 +174,6 @@ class FourierApp extends StatelessWidget {
           debugShowCheckedModeBanner: false,
           scrollBehavior: const NoOverscrollIndicatorBehavior(),
 
-          // 多语言
           localizationsDelegates: const [
             GlobalMaterialLocalizations.delegate,
             GlobalWidgetsLocalizations.delegate,
@@ -195,62 +183,12 @@ class FourierApp extends StatelessWidget {
           locale: const Locale('zh', 'CN'),
           fallbackLocale: const Locale('en', 'US'),
 
-          // 路由
           getPages: appPages,
           initialRoute: Routes.main,
           defaultTransition: Transition.native,
 
-          // 主题 (注入全局组件规范)
-          theme: ThemeData(
-            colorScheme: _defaultLightScheme,
-            useMaterial3: true,
-            brightness: Brightness.light,
-            scaffoldBackgroundColor: _defaultLightScheme.surface,
-            appBarTheme: AppBarTheme(
-              backgroundColor: _defaultLightScheme.surface,
-              scrolledUnderElevation: 0, // 全局移除 AppBar 滚动时的生硬投影色
-              elevation: 0,
-              centerTitle: true,
-              iconTheme: IconThemeData(color: _defaultLightScheme.onSurface),
-            ),
-            cardTheme: CardThemeData(
-              elevation: 0,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16), // 全局统一 16px 卡片圆角
-              ),
-              clipBehavior: Clip.antiAlias,
-            ),
-            pageTransitionsTheme: const PageTransitionsTheme(
-              builders: {
-                TargetPlatform.android: PredictiveBackPageTransitionsBuilder(),
-              },
-            ),
-          ),
-          darkTheme: ThemeData(
-            colorScheme: _defaultDarkScheme,
-            useMaterial3: true,
-            brightness: Brightness.dark,
-            scaffoldBackgroundColor: _defaultDarkScheme.surface,
-            appBarTheme: AppBarTheme(
-              backgroundColor: _defaultDarkScheme.surface,
-              scrolledUnderElevation: 0,
-              elevation: 0,
-              centerTitle: true,
-              iconTheme: IconThemeData(color: _defaultDarkScheme.onSurface),
-            ),
-            cardTheme: CardThemeData(
-              elevation: 0,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
-              clipBehavior: Clip.antiAlias,
-            ),
-            pageTransitionsTheme: const PageTransitionsTheme(
-              builders: {
-                TargetPlatform.android: PredictiveBackPageTransitionsBuilder(),
-              },
-            ),
-          ),
+          theme: _themeFor(_defaultLightScheme),
+          darkTheme: _themeFor(_defaultDarkScheme),
           themeMode: _themeModeFor(appearanceMode),
 
           // SmartDialog 注入毛玻璃版全局基础 Toast
@@ -292,26 +230,14 @@ class FourierApp extends StatelessWidget {
                 actions: <Type, Action<Intent>>{
                   UndoReadIntent: CallbackAction<UndoReadIntent>(
                     onInvoke: (intent) {
-                      final focusContext =
-                          FocusManager.instance.primaryFocus?.context;
-                      if (focusContext
-                              ?.findAncestorWidgetOfExactType<EditableText>() !=
-                          null) {
-                        return null;
-                      }
+                      if (_isEditingText) return null;
                       unawaited(UndoService.undoLastAction());
                       return null;
                     },
                   ),
                   RedoReadIntent: CallbackAction<RedoReadIntent>(
                     onInvoke: (intent) {
-                      final focusContext =
-                          FocusManager.instance.primaryFocus?.context;
-                      if (focusContext
-                              ?.findAncestorWidgetOfExactType<EditableText>() !=
-                          null) {
-                        return null;
-                      }
+                      if (_isEditingText) return null;
                       unawaited(UndoService.redoLastAction());
                       return null;
                     },
@@ -331,13 +257,7 @@ class FourierApp extends StatelessWidget {
                   ),
                   RefreshTimelineIntent: CallbackAction<RefreshTimelineIntent>(
                     onInvoke: (intent) {
-                      final focusContext =
-                          FocusManager.instance.primaryFocus?.context;
-                      if (focusContext
-                              ?.findAncestorWidgetOfExactType<EditableText>() !=
-                          null) {
-                        return null;
-                      }
+                      if (_isEditingText) return null;
                       if (Get.isRegistered<TimelineController>()) {
                         unawaited(
                           Get.find<TimelineController>()
@@ -415,6 +335,37 @@ class FourierApp extends StatelessWidget {
     );
   }
 
+  static bool get _isEditingText =>
+      FocusManager.instance.primaryFocus?.context
+          ?.findAncestorWidgetOfExactType<EditableText>() !=
+      null;
+
+  static ThemeData _themeFor(ColorScheme scheme) => ThemeData(
+    colorScheme: scheme,
+    useMaterial3: true,
+    brightness: scheme.brightness,
+    scaffoldBackgroundColor: scheme.surface,
+    appBarTheme: AppBarTheme(
+      backgroundColor: scheme.surface,
+      scrolledUnderElevation: 0, // 全局移除 AppBar 滚动时的生硬投影色
+      elevation: 0,
+      centerTitle: true,
+      iconTheme: IconThemeData(color: scheme.onSurface),
+    ),
+    cardTheme: CardThemeData(
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16), // 全局统一 16px 卡片圆角
+      ),
+      clipBehavior: Clip.antiAlias,
+    ),
+    pageTransitionsTheme: const PageTransitionsTheme(
+      builders: {
+        TargetPlatform.android: PredictiveBackPageTransitionsBuilder(),
+      },
+    ),
+  );
+
   static String get _currentAppearanceMode {
     final raw = GStorage.setting.get(
       StorageKeys.appearanceMode,
@@ -438,7 +389,6 @@ class FourierApp extends StatelessWidget {
   // accent: #FF5C00 · 表面: 中性灰白 · 文字: 高对比
   static const _accent = Color(0xFFFF5C00);
   static const _onAccent = Color(0xFFFFFFFF);
-  // primary container: 亮/暗两套
   static const _primaryContainerLight = Color(0xFFFFD4B8);
   static const _onPrimaryContainerLight = Color(0xFF331100);
   static const _primaryContainerDark = Color(0xFF5C2800);

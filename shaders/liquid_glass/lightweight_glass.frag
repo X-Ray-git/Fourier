@@ -42,8 +42,6 @@ const float kBorderThickness      = 0.5;   // Rim width in logical pixels (iOS 2
 const float kNormalThreshold      = 0.01;  // Minimum gradient for surface normal calculation
 
 // Dual-Highlight Specular Model (simulates glass depth)
-const float kSpecularPowerPrimary = 14.0;
-const float kSpecularPowerKick    = 20.0;
 const float kKickIntensity        = 0.4;
 
 // Rim & Body Color Balance
@@ -111,7 +109,6 @@ void main() {
   float uAmbientStrength = uData3.x;
   float uSaturation = uData3.y;
   float uRefractiveIndex = uData3.z;
-  float uChromaticAberration = uData3.w;
   float uCornerRadius = uData4.x;
   vec2 uScale = uData4.yz;
   float uGlowIntensity = uData4.w;
@@ -365,9 +362,8 @@ void main() {
     } else {
       // Normal PATH A — background texture is valid.
       //
-      // Edge-zone refraction: indicator-style background warping at rounded
-      // corners. Uses the same approach as interactive_indicator.frag —
-      // smoothstep edge zone with quadratic falloff — but scaled for containers.
+      // Warp the background at rounded corners with a smoothstep edge zone
+      // and quadratic falloff scaled for containers.
       //
       // Zero transcendentals: smoothstep compiles to a polynomial (3t²−2t³),
       // and all remaining ops are multiplies. No refract(), no sqrt().

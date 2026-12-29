@@ -97,14 +97,6 @@ export async function fetchFunction(input: string | Request | URL, init?: Reques
   return fetch(buildProxyURL(url), requestInit);
 }
 
-export function asMap<K, V>(object: Record<string, V>): Map<K, V> {
-  const map = new Map<K, V>();
-  for (const key of Object.keys(object)) {
-    map.set(key as K, object[key]);
-  }
-  return map;
-}
-
 export function createRecoverableError(message: string, info?: Record<string, any>) {
   return new shaka.util.Error(
     shaka.util.Error.Severity.RECOVERABLE,

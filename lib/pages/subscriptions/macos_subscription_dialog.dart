@@ -43,7 +43,6 @@ Future<bool> showMacUnsubscribeConfirmation(
       title: '取消订阅',
       message: '确定取消订阅《${feed.title}》吗？历史文章、本地缓存和订阅源偏好不会被删除。',
       confirmLabel: '取消订阅',
-      destructive: true,
     ),
   );
   return result == true;
@@ -429,13 +428,11 @@ class _MacConfirmationDialog extends StatelessWidget {
     required this.title,
     required this.message,
     required this.confirmLabel,
-    this.destructive = false,
   });
 
   final String title;
   final String message;
   final String confirmLabel;
-  final bool destructive;
 
   @override
   Widget build(BuildContext context) {
@@ -482,9 +479,7 @@ class _MacConfirmationDialog extends StatelessWidget {
                   const SizedBox(width: 10),
                   AppGlassButton(
                     label: confirmLabel,
-                    role: destructive
-                        ? AppGlassButtonRole.destructive
-                        : AppGlassButtonRole.primary,
+                    role: AppGlassButtonRole.destructive,
                     onPressed: () => Navigator.of(context).pop(true),
                   ),
                 ],

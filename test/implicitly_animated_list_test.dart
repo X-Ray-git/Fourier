@@ -3,6 +3,41 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets(
+    'restored rows expand at full width without replacing the previous row',
+    (tester) async {
+      final key = GlobalKey<_ListHarnessState>();
+      await tester.pumpWidget(
+        _ListHarness(
+          key: key,
+          initialItems: const ['a', 'b'],
+          onRemoveStart: (_) {},
+          onRemoveEnd: (_) {},
+        ),
+      );
+      final first = find.byKey(const ValueKey('a'));
+      final second = find.byKey(const ValueKey('b'));
+      final firstElement = tester.element(first);
+      final width = tester.getSize(find.byType(AnimatedList)).width;
+      expect(tester.getSize(first).width, width);
+
+      key.currentState!.setItems(const ['a']);
+      await tester.pumpAndSettle();
+      expect(second, findsNothing);
+      expect(tester.element(first), same(firstElement));
+
+      key.currentState!.setItems(const ['a', 'b']);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 90));
+      final restoring = tester.getSize(second);
+      expect(restoring.width, width);
+      expect(restoring.height, inExclusiveRange(0, 32));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(second), Size(width, 32));
+      expect(tester.element(first), same(firstElement));
+    },
+  );
+
   testWidgets('keeps removed item visible during its exit animation', (
     tester,
   ) async {
@@ -169,6 +204,7 @@ class _ListHarnessState extends State<_ListHarness> {
     Animation<double> animation,
   ) {
     return SizeTransition(
+      key: ValueKey(item),
       sizeFactor: animation,
       child: SizedBox(height: 32, child: Text(item)),
     );

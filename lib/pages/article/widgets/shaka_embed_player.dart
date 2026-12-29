@@ -1,22 +1,18 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'package:webview_flutter_wkwebview/webview_flutter_wkwebview.dart';
 
-import '../../../services/article_image_service.dart';
 import '../../../services/animation_activity_monitor.dart';
 import '../../../services/youtube_playback_server.dart';
 import '../../../common/widgets/diagnostic_activity_marker.dart';
-import '../../../utils/macos_webview_controls.dart';
 import 'article_video_playback_shortcut.dart';
+import 'embed_video_support.dart';
 import 'media_play_button.dart';
-
-typedef ShakaPlayerUriBuilder = Future<Uri> Function();
 
 class ShakaEmbedSession {
   const ShakaEmbedSession({required this.pageUri, this.injectionScript});
@@ -57,21 +53,33 @@ class _ShakaEmbedPlayerState extends State<ShakaEmbedPlayer> {
   bool _isLoading = false;
   bool _isPlaying = false;
   bool _didFallback = false;
-  bool _didInject = false;
   bool _tickerEnabled = true;
-  String? _pendingInjection;
+  int _generation = 0;
+
+  bool get _active => mounted && _tickerEnabled && !_didFallback;
 
   @override
   void dispose() {
-    ArticleVideoPlaybackShortcut.deactivate(this);
-    _timeout?.cancel();
-    unawaited(_pauseWebViewPlayback());
+    _discardSession();
     super.dispose();
   }
 
-  Future<void> _pauseWebViewPlayback() async {
+  void _discardSession() {
+    _generation++;
+    ArticleVideoPlaybackShortcut.deactivate(this);
+    _timeout?.cancel();
+    _isPlaying = false;
+    _isLoading = false;
+    final controller = _controller;
+    _controller = null;
+    if (controller == null) return;
+    unawaited(_pauseWebViewPlayback(controller));
+    unawaited(unloadEmbedDocument(controller));
+  }
+
+  Future<void> _pauseWebViewPlayback(WebViewController? controller) async {
     try {
-      await _controller?.runJavaScript(
+      await controller?.runJavaScript(
         'document.querySelectorAll("video").forEach(function(v){v.pause();});',
       );
     } catch (_) {
@@ -80,63 +88,49 @@ class _ShakaEmbedPlayerState extends State<ShakaEmbedPlayer> {
   }
 
   void _activatePlaybackShortcut() {
+    if (!_active) return;
     ArticleVideoPlaybackShortcut.activate(this, _togglePlayback);
   }
 
   Future<void> _togglePlayback() async {
+    if (!_active) return;
     await _controller?.runJavaScript(
       'globalThis.FourierVideoControls?.togglePlayPause();',
     );
   }
 
   Future<void> _startPlayback() async {
-    if (_isLoading || _controller != null || _didFallback) return;
+    if (_isLoading || _controller != null || !_active) return;
+    final generation = ++_generation;
+    bool current() => mounted && !_didFallback && generation == _generation;
     setState(() => _isLoading = true);
     _debugProbe('start');
 
     try {
       final session = await widget.sessionBuilder();
-      if (!mounted || _didFallback) return;
+      if (!current()) return;
       _debugProbe(
         'session_ready',
         'scheme=${session.pageUri.scheme} host=${session.pageUri.host} '
             'hasInjection=${session.injectionScript != null}',
       );
 
-      late final PlatformWebViewControllerCreationParams params;
-      if (WebViewPlatform.instance is WebKitWebViewPlatform) {
-        params = WebKitWebViewControllerCreationParams(
-          allowsInlineMediaPlayback: true,
-          mediaTypesRequiringUserAction: const <PlaybackMediaTypes>{},
-        );
-      } else {
-        params = const PlatformWebViewControllerCreationParams();
+      final controller = await createEmbedController();
+      if (!current()) return;
+      final platform = controller.platform;
+      if (platform is AndroidWebViewController &&
+          session.pageUri.scheme == 'https' &&
+          session.injectionScript != null) {
+        // YouTube 的真实 HTTPS embed 页需要访问只监听 127.0.0.1 的
+        // HTTP 媒体代理。Android 没有 macOS 的运行时 OpenSSL，因而仅对
+        // 这类注入会话放行 mixed content；network security config 仍将
+        // 外部明文请求限制在 localhost 之外。
+        await platform.setMixedContentMode(MixedContentMode.alwaysAllow);
       }
-
-      final controller = WebViewController.fromPlatformCreationParams(params);
-      if (controller.platform is AndroidWebViewController) {
-        final androidController =
-            controller.platform as AndroidWebViewController;
-        await androidController.setMediaPlaybackRequiresUserGesture(false);
-        if (session.pageUri.scheme == 'https' &&
-            session.injectionScript != null) {
-          // YouTube 的真实 HTTPS embed 页需要访问只监听 127.0.0.1 的
-          // HTTP 媒体代理。Android 没有 macOS 的运行时 OpenSSL，因而仅对
-          // 这类注入会话放行 mixed content；network security config 仍将
-          // 外部明文请求限制在 localhost 之外。
-          await androidController.setMixedContentMode(
-            MixedContentMode.alwaysAllow,
-          );
-        }
-      } else if (controller.platform is WebKitWebViewController) {
-        await MacOSWebViewControls.enableElementFullscreen(
-          (controller.platform as WebKitWebViewController).webViewIdentifier,
-        );
-      }
-
-      await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
+      if (!current()) return;
       if (kDebugMode) {
         await controller.setOnConsoleMessage((message) {
+          if (!current()) return;
           debugPrint(
             '[${widget.debugLabel}PlayerConsole ${message.level.name}] '
             '${message.message}',
@@ -145,24 +139,41 @@ class _ShakaEmbedPlayerState extends State<ShakaEmbedPlayer> {
       }
       await controller.addJavaScriptChannel(
         'FourierVideoPlayer',
-        onMessageReceived: _handlePlayerMessage,
+        onMessageReceived: (message) {
+          if (current()) _handlePlayerMessage(message);
+        },
       );
-      _pendingInjection = session.injectionScript;
+      var pendingInjection = session.injectionScript;
       await controller.setNavigationDelegate(
         NavigationDelegate(
           onWebResourceError: (error) {
-            if (error.isForMainFrame == true) {
+            if (current() && error.isForMainFrame == true) {
               _fallback(
                 'main-frame error ${error.errorCode}: ${error.description}',
               );
             }
           },
-          onPageFinished: (_) {
-            _debugProbe('page_finished');
-            _injectRuntimeScript(controller);
+          onPageFinished: (_) async {
+            final injection = pendingInjection;
+            if (!current() || injection == null) return;
+            pendingInjection = null;
+            _debugProbe('runtime_injection_start');
+            try {
+              await controller.runJavaScript(injection);
+              if (current()) _debugProbe('runtime_injection_complete');
+            } catch (error, stackTrace) {
+              if (current()) {
+                _fallback('runtime injection error: $error', stackTrace);
+              }
+            }
           },
           onSslAuthError: _handleSslAuthError,
           onNavigationRequest: (request) {
+            if (!current()) {
+              return request.url == 'about:blank'
+                  ? NavigationDecision.navigate
+                  : NavigationDecision.prevent;
+            }
             final uri = Uri.tryParse(request.url);
             if (uri == null) return NavigationDecision.prevent;
             if (uri.scheme == 'about') {
@@ -179,28 +190,14 @@ class _ShakaEmbedPlayerState extends State<ShakaEmbedPlayer> {
         ),
       );
 
-      if (!mounted || _didFallback) return;
+      if (!current()) return;
       setState(() => _controller = controller);
       _activatePlaybackShortcut();
       _armLoadTimeout('main-frame');
       await controller.loadRequest(session.pageUri);
-      _debugProbe('load_request_sent');
+      if (current()) _debugProbe('load_request_sent');
     } catch (error, stackTrace) {
-      _fallback('Dart setup error: $error', stackTrace);
-    }
-  }
-
-  Future<void> _injectRuntimeScript(WebViewController controller) async {
-    final injection = _pendingInjection;
-    if (_didInject || injection == null || _didFallback) return;
-    _pendingInjection = null;
-    _didInject = true;
-    _debugProbe('runtime_injection_start');
-    try {
-      await controller.runJavaScript(injection);
-      _debugProbe('runtime_injection_complete');
-    } catch (error, stackTrace) {
-      _fallback('runtime injection error: $error', stackTrace);
+      if (current()) _fallback('Dart setup error: $error', stackTrace);
     }
   }
 
@@ -223,7 +220,10 @@ class _ShakaEmbedPlayerState extends State<ShakaEmbedPlayer> {
   }
 
   void _handlePlayerMessage(JavaScriptMessage message) {
-    if (_didFallback) return;
+    if (!_active) {
+      unawaited(_pauseWebViewPlayback(_controller));
+      return;
+    }
     try {
       final payload = jsonDecode(message.message) as Map<String, dynamic>;
       final type = payload['type'];
@@ -238,12 +238,10 @@ class _ShakaEmbedPlayerState extends State<ShakaEmbedPlayer> {
         case 'playing':
           _timeout?.cancel();
           _activatePlaybackShortcut();
-          if (mounted) {
-            setState(() {
-              _isLoading = false;
-              _isPlaying = true;
-            });
-          }
+          setState(() {
+            _isLoading = false;
+            _isPlaying = true;
+          });
         case 'activated':
           _activatePlaybackShortcut();
         case 'togglePlayback':
@@ -269,7 +267,7 @@ class _ShakaEmbedPlayerState extends State<ShakaEmbedPlayer> {
       if (stackTrace != null) debugPrintStack(stackTrace: stackTrace);
     }
     _didFallback = true;
-    _timeout?.cancel();
+    _discardSession();
     widget.onFallback();
   }
 
@@ -301,7 +299,13 @@ class _ShakaEmbedPlayerState extends State<ShakaEmbedPlayer> {
     // 的 Ticker；此时必须暂停 WebView 里的播放，否则声音会从下层路由传出。
     final tickerEnabled = TickerMode.valuesOf(context).enabled;
     if (_tickerEnabled && !tickerEnabled) {
-      unawaited(_pauseWebViewPlayback());
+      if (_isLoading) {
+        // An in-flight player.load() can still call play() after a pause.
+        _discardSession();
+      } else {
+        ArticleVideoPlaybackShortcut.deactivate(this);
+        unawaited(_pauseWebViewPlayback(_controller));
+      }
     }
     _tickerEnabled = tickerEnabled;
 
@@ -326,7 +330,12 @@ class _ShakaEmbedPlayerState extends State<ShakaEmbedPlayer> {
                 child: const SizedBox.shrink(),
               ),
               if (_controller != null) WebViewWidget(controller: _controller!),
-              if (coverWebView) _buildIdleBackground(colorScheme),
+              if (coverWebView)
+                embedIdleBackground(
+                  colorScheme,
+                  widget.thumbnailUri,
+                  widget.idleBackground,
+                ),
               if (coverWebView)
                 ColoredBox(color: Colors.black.withValues(alpha: 0.2)),
               if (_controller == null && !_isLoading)
@@ -345,22 +354,5 @@ class _ShakaEmbedPlayerState extends State<ShakaEmbedPlayer> {
         ),
       ),
     );
-  }
-
-  Widget _buildIdleBackground(ColorScheme colorScheme) {
-    final thumbnailUri = widget.thumbnailUri;
-    if (thumbnailUri != null) {
-      return CachedNetworkImage(
-        imageUrl: thumbnailUri.toString(),
-        httpHeaders: ArticleImageService.httpHeaders,
-        fit: BoxFit.contain,
-        placeholder: (_, _) =>
-            ColoredBox(color: colorScheme.surfaceContainerHighest),
-        errorWidget: (_, _, _) =>
-            ColoredBox(color: colorScheme.surfaceContainerHighest),
-      );
-    }
-    return widget.idleBackground ??
-        ColoredBox(color: colorScheme.surfaceContainerHighest);
   }
 }

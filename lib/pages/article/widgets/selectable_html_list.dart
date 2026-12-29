@@ -146,7 +146,6 @@ class SelectableHtmlList extends StatelessWidget {
       if (node is! dom.Element) return;
       final tag = node.localName?.toLowerCase();
       if (tag == 'ul' || tag == 'ol') {
-        pendingWhitespace = false;
         flushInline();
         parts.add(_buildList(node, depth: depth + 1));
         return;

@@ -21,16 +21,12 @@ enum ExternalLinkFailureType {
 
 /// 外链打开结果。
 class ExternalLinkResult {
-  const ExternalLinkResult.opened()
-    : opened = true,
-      failure = null,
-      detail = null;
+  const ExternalLinkResult.opened() : opened = true, failure = null;
 
-  const ExternalLinkResult.failed(this.failure, {this.detail}) : opened = false;
+  const ExternalLinkResult.failed(this.failure) : opened = false;
 
   final bool opened;
   final ExternalLinkFailureType? failure;
-  final String? detail;
 }
 
 /// 共享外链服务：校验 http/https 后直接尝试
@@ -40,17 +36,10 @@ abstract final class ExternalLinkService {
   static const String _noHandlerCode = 'ACTIVITY_NOT_FOUND';
 
   static Future<ExternalLinkResult> openUrl(String? rawUrl) async {
-    if (rawUrl == null || rawUrl.trim().isEmpty) {
-      return const ExternalLinkResult.failed(
-        ExternalLinkFailureType.invalidUrl,
-        detail: '链接为空',
-      );
-    }
-    final uri = SecurityUtils.parseHttpUrl(rawUrl);
+    final uri = SecurityUtils.parseHttpUrl(rawUrl ?? '');
     if (uri == null) {
       return const ExternalLinkResult.failed(
         ExternalLinkFailureType.invalidUrl,
-        detail: '链接格式无效或协议不受支持',
       );
     }
 
@@ -58,27 +47,19 @@ abstract final class ExternalLinkService {
       final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
       if (opened) return const ExternalLinkResult.opened();
       // Android 11+ 上未声明 queries 或确实没有处理程序时 launchUrl 返回 false。
-      return const ExternalLinkResult.failed(
-        ExternalLinkFailureType.noHandler,
-        detail: '系统未找到可用的浏览器',
-      );
+      return const ExternalLinkResult.failed(ExternalLinkFailureType.noHandler);
     } on PlatformException catch (e) {
       // 平台级拒绝：找不到 Activity 与真实拒绝分开处理。
       if (e.code == _noHandlerCode) {
         return const ExternalLinkResult.failed(
           ExternalLinkFailureType.noHandler,
-          detail: '系统未找到可用的浏览器',
         );
       }
-      return ExternalLinkResult.failed(
+      return const ExternalLinkResult.failed(
         ExternalLinkFailureType.platformDenied,
-        detail: e.message ?? '平台拒绝打开该链接',
       );
-    } catch (e) {
-      return ExternalLinkResult.failed(
-        ExternalLinkFailureType.error,
-        detail: e.toString(),
-      );
+    } catch (_) {
+      return const ExternalLinkResult.failed(ExternalLinkFailureType.error);
     }
   }
 

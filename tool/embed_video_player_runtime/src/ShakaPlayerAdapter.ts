@@ -14,7 +14,6 @@ import {
 } from 'googlevideo/sabr-streaming-adapter';
 
 import {
-  asMap,
   buildProxyURL,
   createRecoverableError,
   headersToGenericObject,
@@ -70,9 +69,9 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
     config: shaka.extern.SchemePluginConfig
   ): shaka.extern.IAbortableOperation<shaka.extern.Response> {
     const headers = new Headers();
-    asMap<string, string>(request.headers).forEach((value, key) => {
+    for (const [key, value] of Object.entries(request.headers)) {
       headers.append(key, value);
-    });
+    }
 
     const controller = new AbortController();
     this.abortController = controller;
@@ -85,7 +84,7 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
       credentials: request.allowCrossSiteCredentials ? 'include' : undefined
     };
 
-    const abortStatus = { canceled: false, timedOut: false };
+    const abortStatus = { timedOut: false };
 
     const minBytes = config.minBytesForProgressEvents || 0;
 
@@ -94,7 +93,6 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
     const operation = new shaka.util.AbortableOperation(
       pendingRequest,
       () => {
-        abortStatus.canceled = true;
         controller.abort();
         return Promise.resolve();
       }
@@ -103,6 +101,7 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
     const timeoutMs = request.retryParameters.timeout;
     if (timeoutMs) {
       const timer = new shaka.util.Timer(() => {
+        if (controller.signal.aborted) return;
         abortStatus.timedOut = true;
         controller.abort();
         // Signed media URLs may contain credentials. The native proxy already
@@ -219,15 +218,8 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
       let contentLength;
 
       while (!abortController.signal.aborted) {
-        let readObj;
-        try {
-          readObj = await reader.read();
-        } catch {
-          // If we abort the request while reading, we'll get an error here. Just ignore it.
-          break;
-        }
-
-        const { value, done } = readObj;
+        const { value, done } = await reader.read();
+        if (abortController.signal.aborted) break;
 
         if (done) {
           // If we got here, we read the whole response but there was no
@@ -240,6 +232,7 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
         }
 
         const result = await sabrUmpReader.processChunk(value);
+        if (abortController.signal.aborted) break;
 
         const segmentInfo = sabrUmpReader.getSegmentInfo();
 
@@ -279,8 +272,7 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
         }
       }
 
-      // Unreachable if the loop is aborted correctly.
-      throw createRecoverableError('UMP stream processing was aborted but did not produce a result.', requestMetadata);
+      throw new DOMException('UMP request aborted.', 'AbortError');
     }
   }
 
@@ -290,7 +282,7 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
     requestType: shaka.net.NetworkingEngine.RequestType,
     init: RequestInit,
     abortController: AbortController,
-    abortStatus: { canceled: boolean; timedOut: boolean },
+    abortStatus: { timedOut: boolean },
     progressUpdated: shaka.extern.ProgressUpdated,
     headersReceived: shaka.extern.HeadersReceived,
     minBytes: number
@@ -298,7 +290,6 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
     try {
       const requestMetadata = this.requestMetadataManager?.getRequestMetadata(uri);
 
-      // Check the cache first.
       if (requestMetadata) {
         const cachedResponse = await this.handleCachedRequest(requestMetadata, uri, request, progressUpdated, headersReceived, requestType);
         if (cachedResponse) {
@@ -314,10 +305,9 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
       headersReceived(headersToGenericObject(response.headers));
 
       if (requestMetadata && init.method !== 'HEAD' && response.headers.get('content-type') === 'application/vnd.yt-ump') {
-        return this.handleUmpResponse(response, requestMetadata, uri, request, requestType, progressUpdated, abortController, minBytes);
+        return await this.handleUmpResponse(response, requestMetadata, uri, request, requestType, progressUpdated, abortController, minBytes);
       }
 
-      // Handle other requests normally.
       const lastTime = Date.now();
 
       const arrayBuffer = await response.arrayBuffer();
@@ -333,29 +323,27 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
         arrayBuffer
       });
     } catch (error) {
+      // Preserve protocol errors and HTTP status codes, including when a
+      // complete UMP segment let us abort the rest of the response early.
+      if (error instanceof shaka.util.Error) throw error;
+      if (abortController.signal.aborted) {
+        throw new shaka.util.Error(
+          shaka.util.Error.Severity.RECOVERABLE,
+          shaka.util.Error.Category.NETWORK,
+          abortStatus.timedOut
+            ? shaka.util.Error.Code.TIMEOUT
+            : shaka.util.Error.Code.OPERATION_ABORTED,
+          uri, requestType
+        );
+      }
       // Direct media URLs are signed, while proxied URLs contain a per-process
       // capability. Native diagnostics log a sanitized host/resource/status.
       console.error(
         '[ShakaPlayerAdapter]',
         'Request failed',
         `requestType=${requestType}`,
-        error instanceof Error ? error.message : String(error)
+        error instanceof Error ? error.name : typeof error
       );
-      if (abortStatus.canceled) {
-        throw new shaka.util.Error(
-          shaka.util.Error.Severity.RECOVERABLE,
-          shaka.util.Error.Category.NETWORK,
-          shaka.util.Error.Code.OPERATION_ABORTED,
-          uri, requestType
-        );
-      } else if (abortStatus.timedOut) {
-        throw new shaka.util.Error(
-          shaka.util.Error.Severity.RECOVERABLE,
-          shaka.util.Error.Category.NETWORK,
-          shaka.util.Error.Code.TIMEOUT,
-          uri, requestType
-        );
-      }
       throw new shaka.util.Error(
         shaka.util.Error.Severity.RECOVERABLE,
         shaka.util.Error.Category.NETWORK,

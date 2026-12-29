@@ -9,6 +9,40 @@ import 'package:fourier/pages/article/widgets/html_chunk_card.dart';
 import 'package:fourier/utils/html_chunk_parser.dart';
 import 'package:fourier/utils/selectable_html_compatibility.dart';
 
+Future<void> _pumpSelectableChunk(
+  WidgetTester tester,
+  HtmlChunk chunk, {
+  TargetPlatform platform = TargetPlatform.macOS,
+  double width = 600,
+  ValueChanged<SelectedContent?>? onSelectionChanged,
+}) => tester.pumpWidget(
+  MaterialApp(
+    theme: ThemeData(platform: platform),
+    home: Scaffold(
+      body: SelectionArea(
+        onSelectionChanged: onSelectionChanged,
+        child: SizedBox(
+          width: width,
+          child: HtmlChunkCard(
+            chunk: chunk,
+            articleId: 'selection-test',
+            maxWidth: width,
+          ),
+        ),
+      ),
+    ),
+  ),
+);
+
+Offset _textPosition(RenderParagraph paragraph, int offset) =>
+    paragraph.localToGlobal(
+      paragraph.getOffsetForCaret(
+            TextPosition(offset: offset),
+            const Rect.fromLTWH(0, 0, 2, 20),
+          ) +
+          Offset(0, paragraph.preferredLineHeight - 2),
+    );
+
 void main() {
   test('text flow keeps inline markup and explicit block boundaries', () {
     expect(
@@ -29,42 +63,22 @@ void main() {
       '<p>Fourier article selection remains available on macOS.</p>',
     ).single;
 
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData(platform: TargetPlatform.macOS),
-        home: Scaffold(
-          body: SelectionArea(
-            onSelectionChanged: (value) => selected = value,
-            child: SizedBox(
-              width: 600,
-              child: HtmlChunkCard(
-                chunk: chunk,
-                articleId: 'selection-test',
-                maxWidth: 600,
-              ),
-            ),
-          ),
-        ),
-      ),
+    await _pumpSelectableChunk(
+      tester,
+      chunk,
+      onSelectionChanged: (value) => selected = value,
     );
 
     final paragraph = tester.renderObject<RenderParagraph>(
       find.byType(RichText).last,
     );
-    Offset textPosition(int offset) => paragraph.localToGlobal(
-      paragraph.getOffsetForCaret(
-            TextPosition(offset: offset),
-            const Rect.fromLTWH(0, 0, 2, 20),
-          ) +
-          Offset(0, paragraph.preferredLineHeight - 2),
-    );
 
     final mouse = await tester.startGesture(
-      textPosition(2),
+      _textPosition(paragraph, 2),
       kind: PointerDeviceKind.mouse,
     );
     await tester.pump();
-    await mouse.moveTo(textPosition(26));
+    await mouse.moveTo(_textPosition(paragraph, 26));
     await tester.pump();
     await mouse.up();
     await tester.pump();
@@ -80,41 +94,21 @@ void main() {
       '<h2>Selectable Fourier heading</h2>',
     ).single;
 
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData(platform: TargetPlatform.macOS),
-        home: Scaffold(
-          body: SelectionArea(
-            onSelectionChanged: (value) => selected = value,
-            child: SizedBox(
-              width: 600,
-              child: HtmlChunkCard(
-                chunk: chunk,
-                articleId: 'selection-test',
-                maxWidth: 600,
-              ),
-            ),
-          ),
-        ),
-      ),
+    await _pumpSelectableChunk(
+      tester,
+      chunk,
+      onSelectionChanged: (value) => selected = value,
     );
 
     final paragraph = tester.renderObject<RenderParagraph>(
       find.byType(RichText).last,
     );
-    Offset textPosition(int offset) => paragraph.localToGlobal(
-      paragraph.getOffsetForCaret(
-            TextPosition(offset: offset),
-            const Rect.fromLTWH(0, 0, 2, 20),
-          ) +
-          Offset(0, paragraph.preferredLineHeight - 2),
-    );
     final mouse = await tester.startGesture(
-      textPosition(1),
+      _textPosition(paragraph, 1),
       kind: PointerDeviceKind.mouse,
     );
     await tester.pump();
-    await mouse.moveTo(textPosition(18));
+    await mouse.moveTo(_textPosition(paragraph, 18));
     await tester.pump();
     await mouse.up();
     await tester.pump();
@@ -133,23 +127,10 @@ void main() {
       SelectedContent? selected;
       final chunk = HtmlChunkParser.parseSync(sample.value).single;
 
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: ThemeData(platform: TargetPlatform.macOS),
-          home: Scaffold(
-            body: SelectionArea(
-              onSelectionChanged: (value) => selected = value,
-              child: SizedBox(
-                width: 600,
-                child: HtmlChunkCard(
-                  chunk: chunk,
-                  articleId: 'selection-test',
-                  maxWidth: 600,
-                ),
-              ),
-            ),
-          ),
-        ),
+      await _pumpSelectableChunk(
+        tester,
+        chunk,
+        onSelectionChanged: (value) => selected = value,
       );
 
       final target = find.byType(RichText).evaluate().firstWhere((element) {
@@ -157,19 +138,12 @@ void main() {
         return paragraph.text.toPlainText().contains('Fourier');
       });
       final paragraph = target.renderObject as RenderParagraph;
-      Offset textPosition(int offset) => paragraph.localToGlobal(
-        paragraph.getOffsetForCaret(
-              TextPosition(offset: offset),
-              const Rect.fromLTWH(0, 0, 2, 20),
-            ) +
-            Offset(0, paragraph.preferredLineHeight - 2),
-      );
       final mouse = await tester.startGesture(
-        textPosition(2),
+        _textPosition(paragraph, 2),
         kind: PointerDeviceKind.mouse,
       );
       await tester.pump();
-      await mouse.moveTo(textPosition(20));
+      await mouse.moveTo(_textPosition(paragraph, 20));
       await tester.pump();
       await mouse.up();
       await tester.pump();
@@ -185,23 +159,7 @@ void main() {
         '<blockquote>First sentence by <a href="https://example.com">@author</a>.<br><br>Second sentence<br><br>Third sentence</blockquote>',
       ).single;
 
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: ThemeData(platform: TargetPlatform.macOS),
-          home: Scaffold(
-            body: SelectionArea(
-              child: SizedBox(
-                width: 600,
-                child: HtmlChunkCard(
-                  chunk: chunk,
-                  articleId: 'selection-test',
-                  maxWidth: 600,
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
+      await _pumpSelectableChunk(tester, chunk);
 
       final paragraph = find
           .byType(RichText)
@@ -227,35 +185,17 @@ void main() {
       '<p>Fourier Android article selection remains available.</p>',
     ).single;
 
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData(platform: TargetPlatform.android),
-        home: Scaffold(
-          body: SelectionArea(
-            onSelectionChanged: (value) => selected = value,
-            child: SizedBox(
-              width: 600,
-              child: HtmlChunkCard(
-                chunk: chunk,
-                articleId: 'selection-test',
-                maxWidth: 600,
-              ),
-            ),
-          ),
-        ),
-      ),
+    await _pumpSelectableChunk(
+      tester,
+      chunk,
+      platform: TargetPlatform.android,
+      onSelectionChanged: (value) => selected = value,
     );
 
     final paragraph = tester.renderObject<RenderParagraph>(
       find.byType(RichText).last,
     );
-    final wordPosition = paragraph.localToGlobal(
-      paragraph.getOffsetForCaret(
-            const TextPosition(offset: 25),
-            const Rect.fromLTWH(0, 0, 2, 20),
-          ) +
-          Offset(0, paragraph.preferredLineHeight - 2),
-    );
+    final wordPosition = _textPosition(paragraph, 25);
     await tester.longPressAt(wordPosition);
     await tester.pump();
 
@@ -268,23 +208,11 @@ void main() {
       '<ol><li><p>Fourier Android listed selection remains available.</p></li></ol>',
     ).single;
 
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData(platform: TargetPlatform.android),
-        home: Scaffold(
-          body: SelectionArea(
-            onSelectionChanged: (value) => selected = value,
-            child: SizedBox(
-              width: 600,
-              child: HtmlChunkCard(
-                chunk: chunk,
-                articleId: 'selection-test',
-                maxWidth: 600,
-              ),
-            ),
-          ),
-        ),
-      ),
+    await _pumpSelectableChunk(
+      tester,
+      chunk,
+      platform: TargetPlatform.android,
+      onSelectionChanged: (value) => selected = value,
     );
 
     final target = find.byType(RichText).evaluate().firstWhere((element) {
@@ -292,13 +220,7 @@ void main() {
       return paragraph.text.toPlainText().contains('Fourier');
     });
     final paragraph = target.renderObject as RenderParagraph;
-    final wordPosition = paragraph.localToGlobal(
-      paragraph.getOffsetForCaret(
-            const TextPosition(offset: 28),
-            const Rect.fromLTWH(0, 0, 2, 20),
-          ) +
-          Offset(0, paragraph.preferredLineHeight - 2),
-    );
+    final wordPosition = _textPosition(paragraph, 28);
     await tester.longPressAt(wordPosition);
     await tester.pump();
 
@@ -319,23 +241,7 @@ void main() {
 </ul>
 ''').single;
 
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: ThemeData(platform: platform),
-            home: Scaffold(
-              body: SelectionArea(
-                child: SizedBox(
-                  width: 600,
-                  child: HtmlChunkCard(
-                    chunk: chunk,
-                    articleId: 'selection-test',
-                    maxWidth: 600,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
+        await _pumpSelectableChunk(tester, chunk, platform: platform);
 
         final itemParagraphs = find
             .byType(RichText)
@@ -366,23 +272,7 @@ void main() {
 </ul>
 ''').single;
 
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: ThemeData(platform: TargetPlatform.macOS),
-          home: Scaffold(
-            body: SelectionArea(
-              child: SizedBox(
-                width: 300,
-                child: HtmlChunkCard(
-                  chunk: chunk,
-                  articleId: 'selection-test',
-                  maxWidth: 300,
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
+      await _pumpSelectableChunk(tester, chunk, width: 300);
 
       final richTexts = find.byType(RichText).evaluate().map((element) {
         return element.renderObject as RenderParagraph;
@@ -420,23 +310,7 @@ void main() {
 </ol>
 ''').single;
 
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData(platform: TargetPlatform.android),
-        home: Scaffold(
-          body: SelectionArea(
-            child: SizedBox(
-              width: 600,
-              child: HtmlChunkCard(
-                chunk: chunk,
-                articleId: 'selection-test',
-                maxWidth: 600,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
+    await _pumpSelectableChunk(tester, chunk, platform: TargetPlatform.android);
 
     final plainTexts = find
         .byType(RichText)
@@ -466,23 +340,10 @@ void main() {
 </ul>
 ''').single;
 
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData(platform: TargetPlatform.macOS),
-        home: Scaffold(
-          body: SelectionArea(
-            onSelectionChanged: (value) => selected = value,
-            child: SizedBox(
-              width: 600,
-              child: HtmlChunkCard(
-                chunk: chunk,
-                articleId: 'selection-test',
-                maxWidth: 600,
-              ),
-            ),
-          ),
-        ),
-      ),
+    await _pumpSelectableChunk(
+      tester,
+      chunk,
+      onSelectionChanged: (value) => selected = value,
     );
 
     final paragraphs = find.byType(RichText).evaluate().map((element) {
@@ -494,22 +355,13 @@ void main() {
     final second = paragraphs.firstWhere(
       (paragraph) => paragraph.text.toPlainText().contains('Second selectable'),
     );
-    Offset textPosition(RenderParagraph paragraph, int offset) {
-      return paragraph.localToGlobal(
-        paragraph.getOffsetForCaret(
-              TextPosition(offset: offset),
-              const Rect.fromLTWH(0, 0, 2, 20),
-            ) +
-            Offset(0, paragraph.preferredLineHeight - 2),
-      );
-    }
 
     final mouse = await tester.startGesture(
-      textPosition(first, 0),
+      _textPosition(first, 0),
       kind: PointerDeviceKind.mouse,
     );
     await tester.pump();
-    await mouse.moveTo(textPosition(second, second.text.toPlainText().length));
+    await mouse.moveTo(_textPosition(second, second.text.toPlainText().length));
     await tester.pump();
     await mouse.up();
     await tester.pump();
@@ -527,23 +379,10 @@ void main() {
           '<p>Raw second paragraph for selection.</p>',
     );
 
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData(platform: TargetPlatform.macOS),
-        home: Scaffold(
-          body: SelectionArea(
-            onSelectionChanged: (value) => selected = value,
-            child: const SizedBox(
-              width: 600,
-              child: HtmlChunkCard(
-                chunk: chunk,
-                articleId: 'selection-test',
-                maxWidth: 600,
-              ),
-            ),
-          ),
-        ),
-      ),
+    await _pumpSelectableChunk(
+      tester,
+      chunk,
+      onSelectionChanged: (value) => selected = value,
     );
     await tester.pumpAndSettle();
 
@@ -562,18 +401,11 @@ void main() {
     final paragraph = paragraphs.single;
     final text = paragraph.text.toPlainText();
 
-    Offset textPosition(int offset) => paragraph.localToGlobal(
-      paragraph.getOffsetForCaret(
-            TextPosition(offset: offset),
-            const Rect.fromLTWH(0, 0, 2, 20),
-          ) +
-          Offset(0, paragraph.preferredLineHeight - 2),
-    );
     final mouse = await tester.startGesture(
-      textPosition(1),
+      _textPosition(paragraph, 1),
       kind: PointerDeviceKind.mouse,
     );
-    await mouse.moveTo(textPosition(text.length - 1));
+    await mouse.moveTo(_textPosition(paragraph, text.length - 1));
     await mouse.up();
     await tester.pump();
 
@@ -590,23 +422,10 @@ void main() {
       content: 'Text before <code>inline_code</code> text after.',
     );
 
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData(platform: TargetPlatform.macOS),
-        home: Scaffold(
-          body: SelectionArea(
-            onSelectionChanged: (value) => selected = value,
-            child: const SizedBox(
-              width: 600,
-              child: HtmlChunkCard(
-                chunk: chunk,
-                articleId: 'selection-test',
-                maxWidth: 600,
-              ),
-            ),
-          ),
-        ),
-      ),
+    await _pumpSelectableChunk(
+      tester,
+      chunk,
+      onSelectionChanged: (value) => selected = value,
     );
     await tester.pumpAndSettle();
 
@@ -644,18 +463,11 @@ void main() {
       BorderRadius.circular(6),
     );
 
-    Offset textPosition(int offset) => paragraph.localToGlobal(
-      paragraph.getOffsetForCaret(
-            TextPosition(offset: offset),
-            const Rect.fromLTWH(0, 0, 2, 20),
-          ) +
-          Offset(0, paragraph.preferredLineHeight - 2),
-    );
     final mouse = await tester.startGesture(
-      textPosition(1),
+      _textPosition(paragraph, 1),
       kind: PointerDeviceKind.mouse,
     );
-    await mouse.moveTo(textPosition(text.length - 1));
+    await mouse.moveTo(_textPosition(paragraph, text.length - 1));
     await mouse.up();
     await tester.pump();
 

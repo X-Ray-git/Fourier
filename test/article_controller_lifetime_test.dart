@@ -48,7 +48,6 @@ void main() {
 class _Controller extends ArticleController {
   _Controller(super.article);
   int closed = 0;
-  // Deliberately bypass content loading in this lifecycle-only test double.
   @override
   // ignore: must_call_super
   void onInit() {} // Lifetime test: no content loading or external requests.

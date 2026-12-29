@@ -58,7 +58,7 @@ void main() {
     );
   });
 
-  test('rejects empty, oversized and excessive image input', () async {
+  test('rejects empty and oversized images', () async {
     await VisualImageTestHelper.image.writeAsBytes([]);
     await expectLater(
       ArticleVisualContextService.loadInlineImages('entry', ['image']),
@@ -71,6 +71,14 @@ void main() {
       ArticleVisualContextService.loadInlineImages('entry', ['image']),
       throwsStateError,
     );
+  });
+
+  test('rejects nine images before loading any files', () async {
+    var loads = 0;
+    ArticleVisualContextService.debugImageFileLoader = (_, _) async {
+      loads++;
+      return VisualImageTestHelper.image;
+    };
     await expectLater(
       ArticleVisualContextService.loadInlineImages(
         'entry',
@@ -78,6 +86,7 @@ void main() {
       ),
       throwsStateError,
     );
+    expect(loads, 0);
   });
 
   test(

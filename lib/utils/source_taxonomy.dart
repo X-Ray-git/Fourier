@@ -13,19 +13,11 @@ abstract final class SourceTaxonomy {
     _ => 'unknown',
   };
 
-  static String viewLabelFromInt(int? view) => switch (view) {
-    0 => 'Articles',
-    1 => 'Social Media',
-    2 => 'Inbox',
-    _ => '未分类',
-  };
+  static String viewLabelFromInt(int? view) =>
+      viewLabelFromCategory(viewKeyFromInt(view));
 
-  static Color viewColorFromInt(int? view) => switch (view) {
-    0 => feedColor,
-    1 => socialColor,
-    2 => inboxColor,
-    _ => fallbackColor,
-  };
+  static Color viewColorFromInt(int? view) =>
+      viewColorFromCategory(viewKeyFromInt(view));
 
   static int viewOrderFromInt(int? view) => switch (view) {
     0 => 0,
@@ -46,13 +38,6 @@ abstract final class SourceTaxonomy {
     'social' => socialColor,
     'inbox' => inboxColor,
     _ => fallbackColor,
-  };
-
-  static int viewOrderFromCategory(String? category) => switch (category) {
-    'feeds' => 0,
-    'social' => 1,
-    'inbox' => 2,
-    _ => 99,
   };
 
   static String inboxDisplayTitle(Map<String, dynamic> inbox) {
@@ -97,19 +82,10 @@ abstract final class SourceTaxonomy {
     if (lower.contains('x-ray') || lower.contains('xray')) {
       return 'x-ray';
     }
-    if (lower.contains('coderbill') ||
-        lower.contains('coder-bill') ||
-        lower.contains('coderbill')) {
+    if (lower.contains('coderbill') || lower.contains('coder-bill')) {
       return 'coderbill';
     }
-    if (lower.contains('@')) {
-      final local = lower.split('@').first;
-      if (local.contains('x-ray') || local.contains('xray')) return 'x-ray';
-      if (local.contains('coderbill') || local.contains('coder-bill')) {
-        return 'coderbill';
-      }
-      return local;
-    }
-    return trimmed;
+    final at = lower.indexOf('@');
+    return at < 0 ? trimmed : lower.substring(0, at);
   }
 }

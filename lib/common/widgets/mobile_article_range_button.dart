@@ -31,9 +31,8 @@ class MobileArticleRangeButton extends StatelessWidget {
               height: 4,
               margin: const EdgeInsets.only(bottom: 6),
               decoration: BoxDecoration(
-                color: Theme.of(
-                  sheetContext,
-                ).colorScheme.onSurfaceVariant.withValues(alpha: 0.28),
+                color: Theme.of(sheetContext).colorScheme.onSurfaceVariant
+                    .withValues(alpha: 0.28),
                 borderRadius: BorderRadius.circular(999),
               ),
             ),
@@ -108,7 +107,6 @@ class _MobileArticleRangeOption extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: () {
-            // 筛选选择：确认选择时提供轻微反馈。
             AndroidHapticsService.selectionClick();
             onTap();
           },

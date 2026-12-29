@@ -1,7 +1,9 @@
 // ignore_for_file: avoid_setters_without_getters
 import 'dart:ui';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+
 import 'liquid_glass_renderer.dart';
 import 'internal/transform_tracking_repaint_boundary_mixin.dart';
 import 'liquid_glass_blend_group.dart';
@@ -203,27 +205,25 @@ class _RawLiquidGlass extends SingleChildRenderObjectWidget {
 class RenderLiquidGlass extends RenderProxyBox
     with TransformTrackingRenderObjectMixin {
   RenderLiquidGlass({
-    required LiquidShape shape,
-    required bool glassContainsChild,
-    required GlassGroupLink? blendGroupLink,
-  }) : _shape = shape,
-       _glassContainsChild = glassContainsChild,
-       _blendGroupLink = blendGroupLink;
-  late LiquidShape _shape;
+    required this._shape,
+    required this._glassContainsChild,
+    required this._blendGroupLink,
+  });
+  LiquidShape _shape;
   LiquidShape get shape => _shape;
   set shape(LiquidShape value) {
     if (_shape == value) return;
     _shape = value;
     markNeedsPaint();
-    _updateBlendGroupLink();
+    _registerWithLink();
   }
 
-  bool _glassContainsChild = true;
+  bool _glassContainsChild;
   bool get glassContainsChild => _glassContainsChild;
   set glassContainsChild(bool value) {
     if (_glassContainsChild == value) return;
     _glassContainsChild = value;
-    _updateBlendGroupLink();
+    _registerWithLink();
   }
 
   GlassGroupLink? _blendGroupLink;
@@ -260,14 +260,6 @@ class RenderLiquidGlass extends RenderProxyBox
 
   void _unregisterFromParentLayer() {
     _blendGroupLink?.unregisterShape(this);
-  }
-
-  void _updateBlendGroupLink() {
-    _blendGroupLink?.updateShape(
-      this,
-      _shape,
-      glassContainsChild: _glassContainsChild,
-    );
   }
 
   late Path _lastPath;

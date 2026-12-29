@@ -1,6 +1,8 @@
 import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+
 import '../../utils/glass_spring.dart';
 
 /// {@template glass_glow}
@@ -386,20 +388,14 @@ class _RenderGlassGlowLayerWidget extends SingleChildRenderObjectWidget {
 
 class _RenderGlassGlowLayer extends RenderProxyBox {
   _RenderGlassGlowLayer({
-    required double glowRadius,
-    required Color glowColor,
-    required Offset glowOffset,
-    required double glowBlurRadius,
-    required double glowSpreadRadius,
-    required double pulse,
-    CustomClipper<Path>? clipper,
-  }) : _glowRadius = glowRadius,
-       _glowColor = glowColor,
-       _glowOffset = glowOffset,
-       _glowBlurRadius = glowBlurRadius,
-       _glowSpreadRadius = glowSpreadRadius,
-       _pulse = pulse,
-       _clipper = clipper;
+    required this._glowRadius,
+    required this._glowColor,
+    required this._glowOffset,
+    required this._glowBlurRadius,
+    required this._glowSpreadRadius,
+    required this._pulse,
+    this._clipper,
+  });
   CustomClipper<Path>? _clipper;
   CustomClipper<Path>? get clipper => _clipper;
   set clipper(CustomClipper<Path>? value) {

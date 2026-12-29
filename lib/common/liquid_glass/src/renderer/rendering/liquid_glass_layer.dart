@@ -1,8 +1,10 @@
 // ignore_for_file: avoid_setters_without_getters
 import 'dart:ui';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_shaders/flutter_shaders.dart';
+
 import '../liquid_glass_renderer.dart';
 import '../internal/render_liquid_glass_geometry.dart';
 import '../internal/transform_tracking_repaint_boundary_mixin.dart';
@@ -202,8 +204,8 @@ class RenderLiquidGlassLayer extends LiquidGlassRenderObject
     required this.shadows,
     required super.link,
     super.backdropKey,
-    EdgeInsets clipExpansion = EdgeInsets.zero,
-  }) : _clipExpansion = clipExpansion;
+    this._clipExpansion = EdgeInsets.zero,
+  });
   final _shaderHandle = LayerHandle<BackdropFilterLayer>();
   final _blurLayerHandle = LayerHandle<BackdropFilterLayer>();
   final _clipRectLayerHandle = LayerHandle<ClipRectLayer>();

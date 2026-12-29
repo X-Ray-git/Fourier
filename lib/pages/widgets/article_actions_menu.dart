@@ -13,7 +13,6 @@ abstract final class ArticleActionsMenu {
   static void showBottomSheet(
     BuildContext context, {
     required ArticleModel article,
-    VoidCallback? onTranslateSuccess,
   }) {
     final colorScheme = Theme.of(context).colorScheme;
     final state = _ArticleActionState.from(article);
@@ -70,10 +69,7 @@ abstract final class ArticleActionsMenu {
                     ? null
                     : () {
                         Navigator.pop(context);
-                        translateArticle(
-                          article,
-                          onTranslateSuccess: onTranslateSuccess,
-                        );
+                        translateArticle(article);
                       },
               ),
               ListTile(
@@ -147,7 +143,6 @@ abstract final class ArticleActionsMenu {
     BuildContext context, {
     required Offset position,
     required ArticleModel article,
-    VoidCallback? onTranslateSuccess,
     VoidCallback? onKeep,
     VoidCallback? onReject,
   }) async {
@@ -216,7 +211,7 @@ abstract final class ArticleActionsMenu {
     } else if (result == 'review_reject') {
       onReject?.call();
     } else if (result == 'translate') {
-      await translateArticle(article, onTranslateSuccess: onTranslateSuccess);
+      await translateArticle(article);
     } else if (result == 'delete_translation') {
       await TranslationService.deleteTranslation(article.entryId);
     } else if (result == 'summarize') {
@@ -226,15 +221,11 @@ abstract final class ArticleActionsMenu {
     }
   }
 
-  static Future<void> translateArticle(
-    ArticleModel article, {
-    VoidCallback? onTranslateSuccess,
-  }) async {
+  static Future<void> translateArticle(ArticleModel article) async {
     try {
       final record = await TranslationService.translateArticle(article);
       if (record.translatedContent != null &&
           record.translatedContent!.isNotEmpty) {
-        onTranslateSuccess?.call();
         AppFeedback.success('翻译完成', '已生成文章译文');
       } else {
         AppFeedback.error('翻译失败', record.errorMessage ?? '请检查网络连接和 API 配置');

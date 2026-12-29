@@ -1,4 +1,5 @@
 import 'interactive_viewer.dart' as custom;
+
 import 'package:flutter/material.dart';
 
 /// https://github.com/qq326646683/interactiveviewer_gallery
@@ -101,31 +102,21 @@ class InteractiveViewerBoundaryState extends State<InteractiveViewerBoundary>
   }
 
   void _updateMoveAnimation() {
-    final double endX = _offset.dx.sign * (_offset.dx.abs() / _offset.dy.abs());
+    final double endX = _offset.dy == 0 ? 0 : _offset.dx / _offset.dy.abs();
     final double endY = _offset.dy.sign;
 
     _slideAnimation = _animateController.drive(
-      Tween<Offset>(
-        begin: Offset.zero,
-        end: Offset(endX, endY),
-      ),
+      Tween<Offset>(begin: Offset.zero, end: Offset(endX, endY)),
     );
 
     _scaleAnimation = _animateController.drive(
-      Tween<double>(
-        begin: 1.0,
-        end: 0.25,
-      ),
+      Tween<double>(begin: 1.0, end: 0.25),
     );
 
     _opacityAnimation = _animateController.drive(
       DecorationTween(
-        begin: const BoxDecoration(
-          color: Colors.black,
-        ),
-        end: const BoxDecoration(
-          color: Colors.transparent,
-        ),
+        begin: const BoxDecoration(color: Colors.black),
+        end: const BoxDecoration(color: Colors.transparent),
       ),
     );
   }
@@ -151,9 +142,7 @@ class InteractiveViewerBoundaryState extends State<InteractiveViewerBoundary>
 
     setState(_updateMoveAnimation);
 
-    if (!_animateController.isAnimating) {
-      _animateController.value = _offset.dy.abs() / context.size!.height;
-    }
+    _animateController.value = _offset.dy.abs() / context.size!.height;
   }
 
   void _handleDragEnd(ScaleEndDetails details) {
@@ -163,18 +152,12 @@ class InteractiveViewerBoundaryState extends State<InteractiveViewerBoundary>
 
     _dragging = false;
 
-    if (_animateController.isCompleted) {
-      return;
-    }
-
-    if (!_animateController.isDismissed) {
-      // if the dragged value exceeded the dismissThreshold, call onDismissed
-      // else animate back to initial position.
-      if (_animateController.value > widget.dismissThreshold) {
-        widget.onDismissed?.call();
-      } else {
-        _animateController.reverse();
-      }
+    // A drag beyond the viewport also reaches 1.0 before the pointer lifts.
+    final dismiss = widget.onDismissed;
+    if (dismiss != null && _animateController.value > widget.dismissThreshold) {
+      dismiss();
+    } else if (!_animateController.isDismissed) {
+      _animateController.reverse();
     }
   }
 
@@ -212,10 +195,7 @@ class InteractiveViewerBoundaryState extends State<InteractiveViewerBoundary>
     decoration: _opacityAnimation,
     child: SlideTransition(
       position: _slideAnimation,
-      child: ScaleTransition(
-        scale: _scaleAnimation,
-        child: widget.child,
-      ),
+      child: ScaleTransition(scale: _scaleAnimation, child: widget.child),
     ),
   );
 

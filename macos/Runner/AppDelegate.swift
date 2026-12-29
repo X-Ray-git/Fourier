@@ -107,8 +107,7 @@ class AppDelegate: FlutterAppDelegate, NSWindowDelegate {
           let image = NSImage(data: typedData.data)
           if let img = image {
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.writeObjects([img])
-            result(true)
+            result(NSPasteboard.general.writeObjects([img]))
           } else {
             result(FlutterError(code: "INVALID_IMAGE", message: "Failed to create NSImage from data", details: nil))
           }
@@ -198,12 +197,8 @@ class AppDelegate: FlutterAppDelegate, NSWindowDelegate {
 
     let webViewControlsChannel = FlutterMethodChannel(name: "io.github.xraygit.fourier/webview_controls", binaryMessenger: controller.engine.binaryMessenger)
     webViewControlsChannel.setMethodCallHandler { [weak controller] (call, result) in
-      guard call.method == "enableElementFullscreen" else {
+      guard call.method == "enableElementFullscreen" || call.method == "pauseAllMediaPlayback" else {
         result(FlutterMethodNotImplemented)
-        return
-      }
-      guard #available(macOS 12.3, *) else {
-        result(FlutterError(code: "UNAVAILABLE", message: "Element fullscreen requires macOS 12.3 or later", details: nil))
         return
       }
       guard let args = call.arguments as? [String: Any],
@@ -216,8 +211,14 @@ class AppDelegate: FlutterAppDelegate, NSWindowDelegate {
         result(FlutterError(code: "WEBVIEW_NOT_FOUND", message: "Unable to resolve WKWebView", details: nil))
         return
       }
-      webView.configuration.preferences.isElementFullscreenEnabled = true
-      result(nil)
+      if call.method == "pauseAllMediaPlayback" {
+        webView.pauseAllMediaPlayback(completionHandler: { result(nil) })
+      } else if #available(macOS 12.3, *) {
+        webView.configuration.preferences.isElementFullscreenEnabled = true
+        result(nil)
+      } else {
+        result(FlutterError(code: "UNAVAILABLE", message: "Element fullscreen requires macOS 12.3 or later", details: nil))
+      }
     }
   }
 
@@ -238,15 +239,9 @@ class AppDelegate: FlutterAppDelegate, NSWindowDelegate {
     }
 
     let window = mainFlutterWindow
-    let lowPowerMode: Bool
-    if #available(macOS 12.0, *) {
-      lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
-    } else {
-      lowPowerMode = false
-    }
     var metrics: [String: Any] = [
       "cpuSeconds": userSeconds + systemSeconds,
-      "lowPowerMode": lowPowerMode,
+      "lowPowerMode": ProcessInfo.processInfo.isLowPowerModeEnabled,
       "thermalState": ProcessInfo.processInfo.thermalState.rawValue,
       "appActive": NSApp.isActive,
       "windowVisible": window?.isVisible ?? false,

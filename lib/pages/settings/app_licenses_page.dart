@@ -116,6 +116,13 @@ class _LicenseSurfaceState extends State<_LicenseSurface> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(12),
+      borderSide: BorderSide(
+        color: cs.outlineVariant.withValues(alpha: 0.4),
+        width: 0.8,
+      ),
+    );
     return Padding(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -177,20 +184,8 @@ class _LicenseSurfaceState extends State<_LicenseSurface> {
                 horizontal: 12,
                 vertical: 11,
               ),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(
-                  color: cs.outlineVariant.withValues(alpha: 0.4),
-                  width: 0.8,
-                ),
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(
-                  color: cs.outlineVariant.withValues(alpha: 0.4),
-                  width: 0.8,
-                ),
-              ),
+              border: border,
+              enabledBorder: border,
             ),
           ),
           const SizedBox(height: 12),
@@ -232,7 +227,7 @@ class _LicenseSurfaceState extends State<_LicenseSurface> {
                     if (constraints.maxWidth >= 620) {
                       return _buildWideCatalog(context, records, selected);
                     }
-                    return _buildCompactCatalog(context, records, selected);
+                    return _buildCompactCatalog(records, selected);
                   },
                 );
               },
@@ -276,7 +271,6 @@ class _LicenseSurfaceState extends State<_LicenseSurface> {
   }
 
   Widget _buildCompactCatalog(
-    BuildContext context,
     List<AppLicenseRecord> records,
     AppLicenseRecord selected,
   ) {

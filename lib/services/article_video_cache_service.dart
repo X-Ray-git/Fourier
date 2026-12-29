@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -229,26 +228,32 @@ abstract final class ArticleVideoCacheService {
     return ArticleVideoProbeResult.reachable;
   }
 
-  static Future<({File file, int bytes})?> _matchingFile(
-    String key,
+  static Future<({String key, File file, int bytes})?> _matchingFile(
+    String articleId,
     String videoUrl,
+    int generation,
   ) async {
-    final info = await _cacheManager.getFileFromCache(
-      key,
-      ignoreMemCache: true,
-    );
-    if (info == null) return null;
-    // A pre-upgrade key may have collapsed an encoded '&' into a separator.
-    // Verify the stored URL too, while still accepting a rotated signature.
-    if (info.originalUrl != videoUrl &&
-        stableMediaIdentity(info.originalUrl) !=
-            stableMediaIdentity(videoUrl)) {
-      return null;
+    final identity = stableMediaIdentity(videoUrl);
+    for (final key in _lookupKeys(articleId, videoUrl, identity)) {
+      if (generation != _generation) return null;
+      final info = await _cacheManager.getFileFromCache(
+        key,
+        ignoreMemCache: true,
+      );
+      if (generation != _generation) return null;
+      if (info == null) continue;
+      // Either key may point to a pre-upgrade collision. Only today's full
+      // identity can authorize reuse or removal of the file at that key.
+      if (info.originalUrl != videoUrl &&
+          stableMediaIdentity(info.originalUrl) != identity) {
+        continue;
+      }
+      final file = info.file;
+      if (!await file.exists()) continue;
+      final bytes = await file.length();
+      if (bytes > 0) return (key: key, file: file, bytes: bytes);
     }
-    final file = info.file;
-    if (!await file.exists()) return null;
-    final bytes = await file.length();
-    return bytes > 0 ? (file: file, bytes: bytes) : null;
+    return null;
   }
 
   /// Returns a locally cached file even when the cache manager considers its
@@ -262,11 +267,10 @@ abstract final class ArticleVideoCacheService {
       return null;
     }
     try {
-      final key = cacheKey(articleId, videoUrl);
       final generation = _generation;
-      final cached = await _matchingFile(key, videoUrl);
+      final cached = await _matchingFile(articleId, videoUrl, generation);
       if (cached == null || generation != _generation) return null;
-      await _recordCacheEntry(key, cached.bytes);
+      await _recordCacheEntry(cached.key, cached.bytes, generation);
       return generation == _generation ? cached.file : null;
     } catch (_) {
       return null;
@@ -281,11 +285,14 @@ abstract final class ArticleVideoCacheService {
   }) async {
     if (!_enabled || articleId.isEmpty || !isCacheableUrl(videoUrl)) return;
     try {
-      final key = cacheKey(articleId, videoUrl);
-      await _cacheManager.removeFile(key);
+      final generation = _generation;
+      final cached = await _matchingFile(articleId, videoUrl, generation);
+      if (cached == null) return;
       await _indexLock.synchronized(() async {
+        if (generation != _generation) return;
+        await _cacheManager.removeFile(cached.key);
         _ensureIndexHydrated();
-        if (_index.remove(key) != null) await _persistIndex();
+        if (_index.remove(cached.key) != null) await _persistIndex();
       });
     } catch (_) {
       // Cache cleanup is best effort and must not mask the network fallback.
@@ -294,32 +301,41 @@ abstract final class ArticleVideoCacheService {
 
   /// Warms the cache after a network video has initialized successfully.
   /// It never blocks the first frame and never retries indefinitely.
-  static void warmVideo({required String articleId, required String videoUrl}) {
+  static Future<void> warmVideo({
+    required String articleId,
+    required String videoUrl,
+  }) async {
     if (!_enabled || articleId.isEmpty || !isCacheableUrl(videoUrl)) return;
 
     final key = cacheKey(articleId, videoUrl);
-    if (_inFlight.containsKey(key)) return;
+    final pending = _inFlight[key];
+    if (pending != null) return pending;
     final generation = _generation;
     final future = _warmVideo(
+      articleId: articleId,
       videoUrl: videoUrl,
       key: key,
       generation: generation,
     );
     _inFlight[key] = future;
-    unawaited(
-      future.whenComplete(() {
-        if (identical(_inFlight[key], future)) _inFlight.remove(key);
-      }),
-    );
+    try {
+      await future;
+    } finally {
+      if (identical(_inFlight[key], future)) _inFlight.remove(key);
+    }
   }
 
   static Future<void> _warmVideo({
+    required String articleId,
     required String videoUrl,
     required String key,
     required int generation,
   }) async {
     try {
-      final cached = await _matchingFile(key, videoUrl);
+      final cached = await getCachedFile(
+        articleId: articleId,
+        videoUrl: videoUrl,
+      );
       if (cached != null || generation != _generation) return;
 
       final probe = await _probeMedia(videoUrl);
@@ -350,7 +366,7 @@ abstract final class ArticleVideoCacheService {
         await _cacheManager.removeFile(key);
         return;
       }
-      await _recordCacheEntry(key, bytes);
+      await _recordCacheEntry(key, bytes, generation);
     } catch (_) {
       // Caching is opportunistic. Playback has already succeeded and must not
       // surface a second error merely because the background copy failed.
@@ -369,10 +385,40 @@ abstract final class ArticleVideoCacheService {
   }
 
   @visibleForTesting
-  static String cacheKey(String articleId, String videoUrl) {
-    final identity = stableMediaIdentity(videoUrl);
+  static String cacheKey(String articleId, String videoUrl) =>
+      _keyForIdentity(articleId, stableMediaIdentity(videoUrl));
+
+  static String _keyForIdentity(String articleId, String identity) {
     final digest = sha256.convert(utf8.encode(identity)).toString();
     return '$_cacheKeyPrefix:${articleId.length}:$articleId:$digest';
+  }
+
+  // Try the v2.5.7 encoding only on a miss. Keep old files under their
+  // actual keys so cache-manager metadata, LRU accounting and eviction agree.
+  static Iterable<String> _lookupKeys(
+    String articleId,
+    String videoUrl,
+    String identity,
+  ) sync* {
+    yield _keyForIdentity(articleId, identity);
+    final uri = _parse(videoUrl);
+    if (uri == null) return;
+    final entries =
+        uri.queryParameters.entries
+            .where((e) => !_volatileQueryKeys.contains(e.key.toLowerCase()))
+            .map((e) => MapEntry(e.key.toLowerCase(), e.value))
+            .toList()
+          ..sort((a, b) {
+            final order = a.key.compareTo(b.key);
+            return order == 0 ? a.value.compareTo(b.value) : order;
+          });
+    final legacy = [
+      uri.host.toLowerCase(),
+      uri.path,
+      if (entries.isNotEmpty)
+        entries.map((e) => '${e.key}=${e.value}').join('&'),
+    ].join('?');
+    if (legacy != identity) yield _keyForIdentity(articleId, legacy);
   }
 
   static Uri? _parse(String rawUrl) {
@@ -413,8 +459,9 @@ abstract final class ArticleVideoCacheService {
     return null;
   }
 
-  static Future<void> _recordCacheEntry(String key, int bytes) {
+  static Future<void> _recordCacheEntry(String key, int bytes, int generation) {
     return _indexLock.synchronized(() async {
+      if (generation != _generation) return;
       _ensureIndexHydrated();
       _index[key] = _VideoCacheIndexEntry(
         bytes: bytes,

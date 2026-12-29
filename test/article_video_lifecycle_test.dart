@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:file/memory.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -12,9 +14,12 @@ import 'package:fourier/pages/article/widgets/media_play_button.dart';
 import 'package:fourier/pages/article/widgets/shaka_embed_player.dart';
 import 'package:fourier/pages/article/widgets/web_embed_video_player.dart';
 import 'package:fourier/services/article_video_cache_service.dart';
+import 'package:fourier/utils/storage.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 import 'package:webview_flutter_platform_interface/webview_flutter_platform_interface.dart';
 import 'package:webview_flutter_wkwebview/webview_flutter_wkwebview.dart';
+
+import 'support/hive_test_helper.dart';
 
 void main() {
   late _WebViews views;
@@ -205,6 +210,99 @@ void main() {
     expect(await lookup('a=1%26b%3D2&sig=new'), same(file));
   });
 
+  group('v2.5.7 video cache upgrade', () {
+    const stored = 'https://cdn.example/v.mp4?MediaID=42&Expires=1';
+    const rotated = 'https://cdn.example/v.mp4?Expires=2&MediaID=42';
+    final key = ArticleVideoCacheService.cacheKey('entry', stored);
+    // The previous identity normalized query key casing before hashing.
+    final digest = sha256.convert(utf8.encode('cdn.example?/v.mp4?mediaid=42'));
+    final legacyKey = 'article-video-v1:5:entry:$digest';
+    const indexKey = '__article_video_cache_index_v1__';
+    late _KeyedCache cache;
+    Future<File?> lookup(String url) => ArticleVideoCacheService.getCachedFile(
+      articleId: 'entry',
+      videoUrl: url,
+    );
+
+    setUp(() async {
+      await HiveTestHelper.setUp();
+      cache = _KeyedCache();
+      ArticleVideoCacheService.setEnabledForTesting(true);
+      ArticleVideoCacheService.setCacheManagerForTesting(cache);
+      await ArticleVideoCacheService.resetForAccountChange();
+      cache.store(legacyKey, stored);
+    });
+    tearDown(() async {
+      ArticleVideoCacheService.setCacheManagerForTesting(null);
+      ArticleVideoCacheService.setEnabledForTesting(null);
+      await HiveTestHelper.tearDown();
+    });
+
+    test(
+      'expired URLs use the verified legacy file and its actual index key',
+      () async {
+        final file = cache.files[legacyKey]!.file;
+        expect(await lookup(stored), same(file));
+        expect(cache.lookups, [key, legacyKey]);
+        expect(await lookup(rotated), same(file));
+        expect((GStorage.localCache.get(indexKey) as Map).keys, [legacyKey]);
+
+        await ArticleVideoCacheService.removeCachedFile(
+          articleId: 'entry',
+          videoUrl: rotated,
+        );
+        expect(cache.removed, [legacyKey]);
+        expect(GStorage.localCache.get(indexKey), isEmpty);
+        expect(await lookup(stored), isNull);
+      },
+    );
+
+    test(
+      'warming reuses the legacy file, modern hits skip the fallback',
+      () async {
+        await ArticleVideoCacheService.warmVideo(
+          articleId: 'entry',
+          videoUrl: rotated,
+        );
+        expect(cache.lookups, [key, legacyKey]);
+        expect((GStorage.localCache.get(indexKey) as Map).keys, [legacyKey]);
+        cache.store(key, rotated);
+        cache.lookups.clear();
+        expect(await lookup(stored), same(cache.files[key]!.file));
+        expect(cache.lookups, [key]);
+      },
+    );
+
+    test('a legacy collision cannot be played or deleted', () async {
+      cache.store(legacyKey, 'https://cdn.example/v.mp4?mediaid=42');
+      expect(await lookup(stored), isNull);
+      await ArticleVideoCacheService.removeCachedFile(
+        articleId: 'entry',
+        videoUrl: stored,
+      );
+      expect(cache.lookups, [key, legacyKey, key, legacyKey]);
+      expect(cache.removed, isEmpty);
+      expect(GStorage.localCache.get(indexKey), isEmpty);
+    });
+
+    test('account reset discards a delayed fallback before indexing', () async {
+      final started = Completer<void>();
+      final resume = Completer<void>();
+      cache.beforeReturn = (requestedKey) async {
+        if (requestedKey == legacyKey) {
+          started.complete();
+          await resume.future;
+        }
+      };
+      final pending = lookup(stored);
+      await started.future.timeout(const Duration(seconds: 2));
+      await ArticleVideoCacheService.resetForAccountChange();
+      resume.complete();
+      expect(await pending, isNull);
+      expect(GStorage.localCache.get(indexKey), isEmpty);
+    });
+  });
+
   testWidgets('a cache hit after disposal does not create a native player', (
     tester,
   ) async {
@@ -243,6 +341,38 @@ class _NativePlayer extends VideoPlayerPlatform {
   @override
   Future<int?> createWithOptions(VideoCreationOptions options) async =>
       ++created;
+}
+
+class _KeyedCache extends Fake implements BaseCacheManager {
+  final files = <String, FileInfo>{};
+  final lookups = <String>[];
+  final removed = <String>[];
+  Future<void> Function(String)? beforeReturn;
+
+  void store(String key, String url) {
+    final file = MemoryFileSystem().file('/cached.mp4')..writeAsBytesSync([1]);
+    files[key] = FileInfo(file, FileSource.Cache, DateTime(2020), url);
+  }
+
+  @override
+  Future<FileInfo?> getFileFromCache(
+    String key, {
+    bool ignoreMemCache = false,
+  }) async {
+    lookups.add(key);
+    final result = files[key];
+    await beforeReturn?.call(key);
+    return result;
+  }
+
+  @override
+  Future<void> removeFile(String key) async {
+    removed.add(key);
+    files.remove(key);
+  }
+
+  @override
+  Future<void> emptyCache() async => files.clear();
 }
 
 class _DelayedCache extends Fake implements BaseCacheManager {

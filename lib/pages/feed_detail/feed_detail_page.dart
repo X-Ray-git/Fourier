@@ -292,24 +292,50 @@ class FeedDetailController extends GetxController {
 
     final snapshot = await UnreadSnapshot.fetch(_feedMap);
     if (!_isLoadCurrent(generation, accountRevision)) return;
-    if (snapshot.failed) {
+    final incomplete = snapshot.complete
+        ? const <String>{}
+        : snapshot.incompleteSourcesFor(_scopeSources(initial));
+    if (incomplete.isNotEmpty && !snapshot.articles.any(_matchesScope)) {
       if (!hasInitialContent) {
-        loadingState.value = snapshot.error;
+        loadingState.value = snapshot.errorFor(incomplete);
       } else {
         AppFeedback.error('同步未完成', '未读数据拉取失败，已保留本地文章');
       }
       return;
     }
-    if (!snapshot.complete) {
+    if (incomplete.isNotEmpty) {
       AppFeedback.error('同步未完成', '部分未读数据拉取失败，请稍后重试');
     }
     snapshot.apply(matchesScope: _matchesScope);
-    _reloadScope();
+    _reloadScope(incomplete);
     // 全量同步完成后，强制通知订阅列表做全量重新计数，保证数字一致
     if (Get.isRegistered<SubscriptionsController>()) {
       Get.find<SubscriptionsController>().refreshUnreadCounts();
     }
-    unawaited(_refreshRecentReadWindow(generation, accountRevision));
+    unawaited(
+      _refreshRecentReadWindow(generation, accountRevision, incomplete),
+    );
+  }
+
+  Set<String> _scopeSources(Iterable<ArticleModel> initial) {
+    final feedId = filterFeedId;
+    if (feedId != null) {
+      final view = _feedMap[feedId]?.view;
+      if (view != null) return {SourceTaxonomy.viewKeyFromInt(view)};
+    } else if (filterCategory == null) {
+      return {
+        if (filterView != null) SourceTaxonomy.viewKeyFromInt(filterView),
+      };
+    }
+    // Category names can span views. Cached articles also tell us the source
+    // when the subscription catalog is missing or temporarily unavailable.
+    return {
+      if (feedId == null)
+        for (final feed in _feedMap.values)
+          if (feed.displayCategory == filterCategory && feed.view != null)
+            SourceTaxonomy.viewKeyFromInt(feed.view),
+      for (final row in initial) row.category,
+    };
   }
 
   void _showArticles(Iterable<ArticleModel> rows) {
@@ -318,8 +344,22 @@ class FeedDetailController extends GetxController {
     loadingState.value = Success(articles.toList());
   }
 
-  void _reloadScope() {
-    _showArticles(LocalArticleDbService.readAllArticles().where(_matchesScope));
+  void _reloadScope(Set<String> incomplete) {
+    final local = LocalArticleDbService.readAllArticles().where(_matchesScope);
+    if (incomplete.isEmpty) {
+      _showArticles(local);
+    } else {
+      // Keep cache-only rows when other views (or earlier pages) succeeded.
+      // A later read-window refresh must not discard those rows either.
+      final seen = local.map((row) => row.entryId).toSet();
+      _showArticles([
+        ...local,
+        for (final row in allArticles.followedBy(
+          ContentCacheService.readFeedDetailArticles(_cacheScope),
+        ))
+          if (incomplete.contains(row.category) && seen.add(row.entryId)) row,
+      ]);
+    }
     final unread = allArticles.where((a) => !a.isRead).toList();
     ContentCacheService.saveFeedDetailArticles(_cacheScope, unread);
   }
@@ -337,27 +377,27 @@ class FeedDetailController extends GetxController {
     return true;
   }
 
-  Future<void> _refreshRecentReadWindow(int generation, int accountRevision) =>
-      _readWindowLock.synchronized(() async {
-        // Only the latest refresh still needs a backfill when the lock opens.
-        if (!_isLoadCurrent(generation, accountRevision) ||
-            !AccountService.instance.isLoggedIn.value) {
-          return;
-        }
-        final read = await RecentReadWindow.fetch(
-          _feedMap,
-          matchesScope: _matchesScope,
-        );
-        if (!_isLoadCurrent(generation, accountRevision)) return;
-        if (read.articles.isNotEmpty) {
-          LocalArticleDbService.upsertMany(
-            read.articles,
-            defaultReadState: true,
-          );
-          _reloadScope();
-        }
-        read.showFeedback();
-      });
+  Future<void> _refreshRecentReadWindow(
+    int generation,
+    int accountRevision,
+    Set<String> incomplete,
+  ) => _readWindowLock.synchronized(() async {
+    // Only the latest refresh still needs a backfill when the lock opens.
+    if (!_isLoadCurrent(generation, accountRevision) ||
+        !AccountService.instance.isLoggedIn.value) {
+      return;
+    }
+    final read = await RecentReadWindow.fetch(
+      _feedMap,
+      matchesScope: _matchesScope,
+    );
+    if (!_isLoadCurrent(generation, accountRevision)) return;
+    if (read.articles.isNotEmpty) {
+      LocalArticleDbService.upsertMany(read.articles, defaultReadState: true);
+      _reloadScope(incomplete);
+    }
+    read.showFeedback();
+  });
 }
 
 /// Feed 详情页 (沉浸式重构版)

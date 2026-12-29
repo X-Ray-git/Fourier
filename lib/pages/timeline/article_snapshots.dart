@@ -32,8 +32,29 @@ class UnreadSnapshot {
 
   bool get complete => _complete.length == _sources.length;
   bool get failed => _sources.values.every((item) => item is LoadError);
-  LoadError<List<ArticleModel>> get error =>
-      _sources.values.whereType<LoadError<List<ArticleModel>>>().first;
+  LoadError<List<ArticleModel>> get error => errorFor(_sources.keys);
+
+  /// An empty scope means the catalog could not identify the source (or the
+  /// caller wants all sources). In either case an unrelated empty page cannot
+  /// certify that the selected feed has no unread items.
+  Set<String> incompleteSourcesFor(Set<String> scope) {
+    final unknown = scope.isEmpty || scope.any((s) => !_sources.containsKey(s));
+    return {
+      for (final source in _sources.keys)
+        if ((unknown || scope.contains(source)) && !_complete.contains(source))
+          source,
+    };
+  }
+
+  LoadError<List<ArticleModel>> errorFor(Iterable<String> sources) {
+    for (final source in sources) {
+      final result = _sources[source];
+      if (result is LoadError<List<ArticleModel>>) return result;
+    }
+    // An interrupted page or an individual inbox failure can still yield a
+    // successful, incomplete snapshot with no usable rows in this scope.
+    return const LoadError('未读数据拉取不完整，请稍后重试');
+  }
 
   static Future<UnreadSnapshot> fetch(Map<String, FeedModel> feedMap) async {
     final results = await Future.wait([

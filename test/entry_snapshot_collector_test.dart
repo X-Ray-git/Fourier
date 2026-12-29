@@ -21,6 +21,7 @@ import 'package:fourier/services/account_service.dart';
 import 'package:fourier/services/account_session_guard.dart';
 import 'package:fourier/services/article_image_cache_service.dart';
 import 'package:fourier/services/auto_readability_worker.dart';
+import 'package:fourier/services/content_cache_service.dart';
 import 'package:fourier/services/entry_snapshot_collector.dart';
 import 'package:fourier/services/folo_request_metadata.dart';
 import 'package:fourier/services/local_article_db_service.dart';
@@ -218,6 +219,191 @@ void main() {
           isFalse,
           reason: id,
         );
+      }
+    },
+  );
+
+  void testDetail(
+    String name,
+    Map<String, dynamic> args,
+    Future<void> Function(FeedDetailController detail) exercise,
+  ) {
+    testWidgets(name, (tester) async {
+      await _pumpFeedback(tester);
+      await tester.runAsync(() async {
+        final account = Get.put(AccountService());
+        Get.routing.args = args;
+        // Keep onInit offline until the test has installed its adapter.
+        final detail = Get.put(FeedDetailController());
+        account.isLoggedIn.value = true;
+        try {
+          await exercise(detail);
+        } finally {
+          await Get.delete<FeedDetailController>(force: true);
+        }
+      });
+      await dismissFeedback(tester);
+    });
+  }
+
+  for (final cached in [false, true]) {
+    testDetail(
+      'a failed RSS refresh preserves detail state (cache=$cached)',
+      {'feedId': 'feed'},
+      (detail) async {
+        if (cached) {
+          ContentCacheService.saveFeedDetailArticles('feed', [
+            _article('saved'),
+          ]);
+        }
+        var readRequests = 0;
+        Request.dio.httpClientAdapter = _Adapter((options) {
+          final data = options.data;
+          if (data is Map) {
+            if (data['read'] == true) readRequests++;
+            if (data['view'] == 0) return _reply([], status: 503);
+          }
+          return _reply([]);
+        });
+        await detail.loadData();
+        expect(readRequests, 0);
+        if (cached) {
+          expect(detail.loadingState.value, isA<Success>());
+          expect(detail.articles.single.entryId, 'saved');
+          expect(
+            ContentCacheService.readFeedDetailArticles('feed').single.entryId,
+            'saved',
+          );
+        } else {
+          expect(detail.loadingState.value, isA<LoadError>());
+        }
+      },
+    );
+  }
+
+  testDetail(
+    'an unknown catalog view cannot turn a failed feed into an empty one',
+    {'feedId': 'feed'},
+    (detail) async {
+      ContentCacheService.saveSubscriptions([
+        FeedModel(feedId: 'feed', title: 'Test', view: 99),
+      ]);
+      Request.dio.httpClientAdapter = _Adapter((options) {
+        final data = options.data;
+        if (data is Map && data['view'] == 0) return _reply([], status: 503);
+        return _reply([]);
+      });
+      await detail.loadData();
+      expect(detail.loadingState.value, isA<LoadError>());
+    },
+  );
+
+  testDetail(
+    'a social detail distinguishes its own empty page from a failed one',
+    {'feedId': 'feed'},
+    (detail) async {
+      ContentCacheService.saveSubscriptions([
+        FeedModel(feedId: 'feed', title: 'Test', view: 1),
+      ]);
+      var failedView = 1;
+      Request.dio.httpClientAdapter = _Adapter((options) {
+        final data = options.data;
+        if (data is Map && data['view'] == failedView && data['read'] != true) {
+          return _reply([], status: 503);
+        }
+        return _reply([]);
+      });
+      await detail.loadData();
+      expect(detail.loadingState.value, isA<LoadError>());
+      failedView = 0;
+      await detail.loadData();
+      expect(detail.loadingState.value, isA<Success>());
+      expect(detail.articles, isEmpty);
+    },
+  );
+
+  testDetail(
+    'an incomplete inbox snapshot cannot certify an empty inbox',
+    {'view': 2},
+    (detail) async {
+      Request.dio.httpClientAdapter = _Adapter((options) {
+        if (options.path == ApiConstants.inboxesList) {
+          return _reply([
+            {'id': 'inbox'},
+          ]);
+        }
+        if (options.path == ApiConstants.entriesInbox) {
+          return _reply([], status: 503);
+        }
+        return _reply([]);
+      });
+      await detail.loadData();
+      expect(detail.loadingState.value, isA<LoadError>());
+    },
+  );
+
+  testDetail(
+    'a failed second page keeps cache-only rows alongside the first page',
+    {'feedId': 'feed'},
+    (detail) async {
+      ContentCacheService.saveFeedDetailArticles('feed', [_article('saved')]);
+      Request.dio.httpClientAdapter = _Adapter((options) {
+        final data = options.data;
+        if (data is! Map || data['view'] != 0 || data['read'] == true) {
+          return _reply([]);
+        }
+        if (data['publishedAfter'] != null) return _reply([], status: 503);
+        return _reply(
+          List.generate(AppConstants.defaultPageSize, (i) => _row('new-$i')),
+        );
+      });
+      await detail.loadData();
+      expect(detail.articles.length, AppConstants.defaultPageSize + 1);
+      expect(detail.articles.map((row) => row.entryId), contains('saved'));
+    },
+  );
+
+  testDetail(
+    'a mixed category keeps cache-only rows through a partial refresh and read backfill',
+    {'category': 'mixed'},
+    (detail) async {
+      ContentCacheService.saveSubscriptions([
+        FeedModel(feedId: 'feed', title: 'Test', view: 1, category: 'mixed'),
+        FeedModel(feedId: 'rss', title: 'RSS', view: 0, category: 'mixed'),
+      ]);
+      ContentCacheService.saveFeedDetailArticles('category:mixed', [
+        _article('saved')
+            .copyWith(feedId: 'rss', subscriptionCategory: 'mixed'),
+      ]);
+      Request.dio.httpClientAdapter = _Adapter((options) {
+        final data = options.data;
+        if (data is! Map) return _reply([]);
+        if (data['view'] == 0) return _reply([], status: 503);
+        if (data['read'] != true) return _reply([_row('new')]);
+        return _reply([
+          _row('read', date: DateTime.now().toUtc().toIso8601String()),
+        ]);
+      });
+      final ready = Completer<void>();
+      final worker = ever(detail.allArticles, (rows) {
+        if (!ready.isCompleted && rows.any((row) => row.entryId == 'read')) {
+          ready.complete();
+        }
+      });
+      try {
+        await detail.loadData();
+        await ready.future.timeout(const Duration(seconds: 3));
+        expect(
+          detail.articles.map((row) => row.entryId),
+          unorderedEquals(['new', 'saved']),
+        );
+        expect(
+          ContentCacheService.readFeedDetailArticles('category:mixed')
+              .map((row) => row.entryId),
+          unorderedEquals(['new', 'saved']),
+        );
+      } finally {
+        worker.dispose();
       }
     },
   );

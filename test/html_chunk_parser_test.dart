@@ -1,8 +1,24 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fourier/pages/article/widgets/html_chunk_card.dart';
+import 'package:fourier/services/article_image_cache_service.dart';
 import 'package:fourier/utils/html_chunk_parser.dart';
+
+// Keep the real image widget on its placeholder without starting a download.
+class _PendingImageCache extends Fake implements ImageCacheManager {
+  @override
+  Stream<FileResponse> getImageFile(
+    String url, {
+    String? key,
+    Map<String, String>? headers,
+    bool withProgress = false,
+    int? maxHeight,
+    int? maxWidth,
+  }) => const Stream.empty();
+}
 
 void main() {
   test(
@@ -70,6 +86,52 @@ void main() {
     for (final unit in ['1in', '2.54cm', '25.4mm', '101.6Q', '72pt', '6pc']) {
       expect(HtmlChunkParser.pixelDimension(unit), closeTo(96, 0.001));
     }
+  });
+
+  testWidgets('image width caps survive parsing and preserve proportions', (
+    tester,
+  ) async {
+    ArticleImageCacheService.setEnabledForTesting(false);
+    final previous = CachedNetworkImageProvider.defaultCacheManager;
+    CachedNetworkImageProvider.defaultCacheManager = _PendingImageCache();
+    addTearDown(() {
+      CachedNetworkImageProvider.defaultCacheManager = previous;
+      ArticleImageCacheService.setEnabledForTesting(null);
+    });
+    Future<Size> render(String attrs, {bool embedded = false}) async {
+      final image = '<img src="https://example.com/logo.png" $attrs>';
+      final chunk = HtmlChunkParser.parseSync(
+        embedded ? '<blockquote>$image</blockquote>' : image,
+      ).single;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: HtmlChunkCard(chunk: chunk, articleId: 'logo', maxWidth: 400),
+          ),
+        ),
+      );
+      return tester.getSize(find.byType(CachedNetworkImage));
+    }
+
+    expect((await render('style="max-width:96px"')).width, 96);
+    expect(
+      await render('width="640" height="320" style="max-width:96px"'),
+      const Size(96, 48),
+    );
+    expect(
+      await render('width="64" height="32" style="max-width:96px"'),
+      const Size(64, 32),
+    );
+    expect((await render('width="50%" style="max-width:250px"')).width, 200);
+    expect((await render('style="width:75%;max-width:50%"')).width, 200);
+    expect((await render('style="max-width:800px"')).width, 400);
+    expect(
+      await render(
+        'style="width:320px; height:160px; max-width:96px"',
+        embedded: true,
+      ),
+      const Size(96, 48),
+    );
   });
 
   test(

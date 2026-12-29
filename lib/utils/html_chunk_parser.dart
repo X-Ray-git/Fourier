@@ -373,11 +373,16 @@ abstract final class HtmlChunkParser {
     if (tag == 'img') {
       final src = _extractSrc(element);
       if (src.isEmpty) return; // 无有效 src（如 CSS background 占位），跳过
-      final (w, h) = _extractDimensions(element);
+      final (w, h) = mediaDimensions(element.attributes);
       chunks.add(
         HtmlChunk(
           type: HtmlChunkType.image,
           content: '',
+          // Relative widths and CSS caps need the actual column width.
+          attributes: {
+            'style': ?element.attributes['style'],
+            'width': ?element.attributes['width'],
+          },
           imageSrc: src,
           imageWidth: w,
           imageHeight: h,
@@ -399,7 +404,7 @@ abstract final class HtmlChunkParser {
         }
       }
       final poster = (element.attributes['poster'] ?? '').trim();
-      final (w, h) = _extractDimensions(element);
+      final (w, h) = mediaDimensions(element.attributes);
       chunks.add(
         HtmlChunk(
           type: HtmlChunkType.iframeVideo,
@@ -514,19 +519,19 @@ abstract final class HtmlChunkParser {
     return ArticleImageService.normalizeImageUrl(raw) ?? '';
   }
 
-  static final _absoluteDimension = RegExp(
-    r'^(\d+(?:\.\d+)?|\.\d+)\s*(px|in|cm|mm|q|pt|pc)?$',
+  static final _dimension = RegExp(
+    r'^(\d+(?:\.\d+)?|\.\d+)\s*(px|in|cm|mm|q|pt|pc|%)?$',
     caseSensitive: false,
   );
   static final _styleDimension = RegExp(
-    r'(?:^|;)\s*(max-)?(width|height)\s*:([^;!]+)(?:!\s*important\s*)?(?=;|$)',
+    r'(?:^|;)\s*((?:max-)?(?:width|height))\s*:([^;!]+)(?:!\s*important\s*)?(?=;|$)',
     caseSensitive: false,
   );
 
   /// HTML 的无单位数值按像素处理。相对单位留给布局阶段决定。
-  static double? pixelDimension(String? raw) {
+  static double? pixelDimension(String? raw, {double? relativeTo}) {
     if (raw == null) return null;
-    final match = _absoluteDimension.firstMatch(raw.trim());
+    final match = _dimension.firstMatch(raw.trim());
     if (match == null) return null;
     final scale = switch (match[2]?.toLowerCase()) {
       'in' => 96.0,
@@ -535,6 +540,7 @@ abstract final class HtmlChunkParser {
       'q' => 96 / 101.6,
       'pt' => 96 / 72,
       'pc' => 16.0,
+      '%' => (relativeTo ?? 0) / 100,
       _ => 1.0,
     };
     final pixels = double.parse(match[1]!) * scale;
@@ -545,19 +551,22 @@ abstract final class HtmlChunkParser {
     String? style,
     String dimension, {
     bool includeMax = false,
+    double? relativeTo,
   }) {
     if (style == null || style.isEmpty) return null;
     for (final match in _styleDimension.allMatches(style)) {
-      if (!includeMax && match[1] != null) continue;
-      if (match[2]!.toLowerCase() != dimension) continue;
-      final pixels = pixelDimension(match[3]);
+      final property = match[1]!.toLowerCase();
+      if (property != dimension &&
+          !(includeMax && property == 'max-$dimension')) {
+        continue;
+      }
+      final pixels = pixelDimension(match[2], relativeTo: relativeTo);
       if (pixels != null) return pixels;
     }
     return null;
   }
 
-  static (double?, double?) _extractDimensions(dom.Element element) {
-    final attrs = element.attributes;
+  static (double?, double?) mediaDimensions(Map<Object, String> attrs) {
     double? dimension(String name) =>
         pixelDimension(attrs[name]) ??
         stylePixelDimension(attrs['style'], name);

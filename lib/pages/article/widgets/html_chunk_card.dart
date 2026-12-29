@@ -50,17 +50,26 @@ double _boundedImageHeight(double height, double width) =>
 double _resolvedImageWidth(
   double maxWidth, {
   double? imageWidth,
-  String? style,
+  required Map<String, String> attributes,
 }) {
   if (maxWidth <= 0) return 0;
 
-  final preferredWidth = (imageWidth != null && imageWidth > 0)
-      ? imageWidth
-      : HtmlChunkParser.stylePixelDimension(style, 'width', includeMax: true);
-  if (preferredWidth != null && preferredWidth > 0) {
-    return math.min(maxWidth, math.max(1.0, preferredWidth));
-  }
-  return maxWidth;
+  double? cssWidth(String property) => HtmlChunkParser.stylePixelDimension(
+    attributes['style'],
+    property,
+    relativeTo: maxWidth,
+  );
+  final preferredWidth =
+      imageWidth ??
+      cssWidth('width') ??
+      HtmlChunkParser.pixelDimension(
+        attributes['width'],
+        relativeTo: maxWidth,
+      ) ??
+      maxWidth;
+  // Clamp the display only. The original dimensions still determine the ratio.
+  final cap = math.min(maxWidth, cssWidth('max-width') ?? maxWidth);
+  return math.min(cap, math.max(1.0, preferredWidth));
 }
 
 double _stableImageHeight(
@@ -462,7 +471,7 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
       maxWidth: widget.maxWidth,
       imageWidth: widget.chunk.imageWidth,
       imageHeight: widget.chunk.imageHeight,
-      style: widget.chunk.attributes['style'],
+      attributes: widget.chunk.attributes,
       onTap: widget.onImageTap,
     );
   }
@@ -1147,8 +1156,9 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
         }
 
         final attrs = extensionContext.attributes;
-        var explicitWidth = HtmlChunkParser.pixelDimension(attrs['width']);
-        var explicitHeight = HtmlChunkParser.pixelDimension(attrs['height']);
+        var (explicitWidth, explicitHeight) = HtmlChunkParser.mediaDimensions(
+          attrs,
+        );
 
         final isInlineEmoji =
             imageUrl.contains('s.w.org/images/core/emoji') ||
@@ -1168,7 +1178,7 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
             maxWidth: widget.maxWidth,
             imageWidth: explicitWidth,
             imageHeight: explicitHeight,
-            style: attrs['style'],
+            attributes: attrs,
             onTap: widget.onImageTap,
           );
         }
@@ -1176,7 +1186,7 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
         final renderWidth = _resolvedImageWidth(
           widget.maxWidth,
           imageWidth: explicitWidth,
-          style: attrs['style'],
+          attributes: attrs,
         );
         final renderHeight = _stableImageHeight(
           renderWidth,
@@ -1290,7 +1300,7 @@ class _ArticleInlineImage extends StatefulWidget {
   final double maxWidth;
   final double? imageWidth;
   final double? imageHeight;
-  final String? style;
+  final Map<String, String> attributes;
   final void Function(String imageUrl)? onTap;
 
   const _ArticleInlineImage({
@@ -1299,7 +1309,7 @@ class _ArticleInlineImage extends StatefulWidget {
     required this.maxWidth,
     this.imageWidth,
     this.imageHeight,
-    this.style,
+    required this.attributes,
     this.onTap,
   });
 
@@ -1380,14 +1390,14 @@ class _ArticleInlineImageState extends State<_ArticleInlineImage>
     final displayWidth = _resolvedImageWidth(
       widget.maxWidth,
       imageWidth: widget.imageWidth,
-      style: widget.style,
+      attributes: widget.attributes,
     );
     final cacheWidth = math.max(1, (displayWidth * dpr).round());
     final displayHeight = _stableImageHeight(
       displayWidth,
       imageWidth: widget.imageWidth,
       imageHeight: widget.imageHeight,
-      style: widget.style,
+      style: widget.attributes['style'],
     );
 
     final canTap = widget.onTap != null;

@@ -22,6 +22,7 @@ abstract final class AppConstants {
 
 abstract final class StorageKeys {
   static const String sessionToken = 'session_token';
+  static const String deepseekApiKey = 'deepseek_api_key';
   static const String foloAccountProfile = 'folo_account_profile';
   static const String foloClientId = 'folo_client_id_v1';
   // Legacy backup/storage keys. Folo authentication only requires the token.

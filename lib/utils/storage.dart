@@ -1,9 +1,13 @@
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'account_change_journal.dart';
+
 abstract final class GStorage {
   // 非 final：测试中每个用例在独立临时目录重新 init（关闭旧 box 后重开）。
   static late Box<dynamic> setting;
+  static AccountChangeJournal get accountChange =>
+      AccountChangeJournal(setting);
   static late Box<dynamic> localCache;
   static late Box<dynamic> readStatus;
   static late Box<dynamic> articleDb;
@@ -20,6 +24,9 @@ abstract final class GStorage {
     await Hive.initFlutter('${appDir.path}/hive');
 
     setting = await Hive.openBox('setting');
+    // A process can stop after storing the new token but before clearing the
+    // previous account. Recover before any readers or workers can start.
+    await accountChange.recover();
     localCache = await Hive.openBox('localCache');
     readStatus = await Hive.openBox(
       'readStatus',

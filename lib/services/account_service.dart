@@ -31,17 +31,21 @@ class AccountService extends GetxController {
     profile.value = token.isEmpty
         ? null
         : FoloAccountProfile.fromJson(
-            GStorage.setting.get(StorageKeys.foloAccountProfile),
+            GStorage.accountChange.committedValue(
+              StorageKeys.foloAccountProfile,
+            ),
           );
   }
 
   Future<void> switchSessionToken(
     String sessionToken, {
     FoloAccountProfile? profile,
+    String? deepseekKey,
   }) {
     return applyAccountChange(
       nextSessionToken: sessionToken,
       nextProfile: profile,
+      rollbackKeys: [if (deepseekKey != null) StorageKeys.deepseekApiKey],
       persist: () async {
         await GStorage.setting.put(
           StorageKeys.sessionToken,
@@ -49,6 +53,13 @@ class AccountService extends GetxController {
         );
         await GStorage.setting.delete(StorageKeys.clientId);
         await GStorage.setting.delete(StorageKeys.sessionId);
+        if (deepseekKey != null) {
+          if (deepseekKey.isEmpty) {
+            await GStorage.setting.delete(StorageKeys.deepseekApiKey);
+          } else {
+            await GStorage.setting.put(StorageKeys.deepseekApiKey, deepseekKey);
+          }
+        }
       },
     );
   }
@@ -68,8 +79,17 @@ class AccountService extends GetxController {
   Future<T> applyAccountChange<T>({
     required String? nextSessionToken,
     FoloAccountProfile? nextProfile,
+    Iterable<String> rollbackKeys = const [],
     required Future<T> Function() persist,
   }) => _changes.synchronized(() async {
+    final journal = GStorage.accountChange;
+    if (journal.pending) {
+      // An earlier rollback may itself have hit a storage error. Keep workers
+      // paused until the saved account can be restored, including a same-token
+      // retry that would otherwise skip the account-change path below.
+      await journal.recover();
+      _finishChange();
+    }
     final current = sessionToken ?? '';
     final next = nextSessionToken?.trim() ?? '';
     if (current == next) {
@@ -79,35 +99,42 @@ class AccountService extends GetxController {
       return result;
     }
 
-    final previousProfile = profile.value;
     try {
       AccountDataService.beginAccountChange();
-      // Keep old credentials authoritative until every account store is clear.
-      await AccountDataService.clearForAccountChange();
-      try {
-        final result = await persist();
-        await _persistProfile(next.isEmpty ? null : nextProfile);
-        return result;
-      } catch (_) {
-        if (current.isEmpty) {
-          await GStorage.setting.delete(StorageKeys.sessionToken);
-        } else {
-          await GStorage.setting.put(StorageKeys.sessionToken, current);
-        }
-        await _persistProfile(previousProfile);
-        rethrow;
+      await journal.begin(rollbackKeys);
+      final result = await persist();
+      await _persistProfile(next.isEmpty ? null : nextProfile);
+      final stored = GStorage.setting.get(StorageKeys.sessionToken) as String?;
+      if ((stored?.trim() ?? '') != next) {
+        throw StateError('账号凭据没有正确保存');
       }
+      // A failed import, profile write or flush must leave local data intact.
+      await GStorage.setting.flush();
+      await AccountDataService.clearForAccountChange();
+      await journal.commit();
+      return result;
+    } catch (_) {
+      await journal.recover();
+      rethrow;
     } finally {
-      AccountSessionGuard.finishAccountChange();
-      _checkLogin();
-      accountRevision.value++;
+      if (!journal.pending) _finishChange();
     }
   });
 
-  String? get sessionToken =>
-      (GStorage.setting.get(StorageKeys.sessionToken) as String?)?.trim();
+  void _finishChange() {
+    AccountSessionGuard.finishAccountChange();
+    _checkLogin();
+    accountRevision.value++;
+  }
+
+  String? get sessionToken => (GStorage.accountChange.committedValue(
+    StorageKeys.sessionToken,
+  ) as String?)?.trim();
 
   Future<void> refreshProfileIfMissing() async {
+    if (AccountSessionGuard.isTransitioning || GStorage.accountChange.pending) {
+      return;
+    }
     final token = sessionToken ?? '';
     final revision = AccountSessionGuard.revision;
     if (token.isEmpty || profile.value != null || _refreshingProfile) return;

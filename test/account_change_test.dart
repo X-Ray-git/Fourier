@@ -2,12 +2,15 @@ import 'dart:async';
 
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive/hive.dart';
 import 'package:fourier/common/constants/constants.dart';
+import 'package:fourier/models/folo_account_profile.dart';
 import 'package:fourier/services/account_service.dart';
 import 'package:fourier/services/account_session_guard.dart';
 import 'package:fourier/services/article_image_cache_service.dart';
 import 'package:fourier/services/article_video_cache_service.dart';
 import 'package:fourier/services/feed_automation.dart';
+import 'package:fourier/services/llm_operation.dart';
 import 'package:fourier/services/read_sync_service.dart';
 import 'package:fourier/services/settings_backup_service.dart';
 import 'package:fourier/utils/storage.dart';
@@ -20,6 +23,26 @@ class _MediaCache extends Fake implements BaseCacheManager {
 
   @override
   Future<void> emptyCache() => clear();
+}
+
+class _RollbackFailure extends Fake implements Box<dynamic> {
+  _RollbackFailure(this.box);
+  final Box<dynamic> box;
+
+  @override
+  dynamic get(dynamic key, {dynamic defaultValue}) =>
+      box.get(key, defaultValue: defaultValue);
+
+  @override
+  Future<void> put(dynamic key, dynamic value) => box.put(key, value);
+
+  @override
+  Future<void> flush() => box.flush();
+
+  @override
+  Future<void> putAll(Map<dynamic, dynamic> entries) async {
+    throw StateError('cannot restore credentials');
+  }
 }
 
 void main() {
@@ -45,6 +68,7 @@ void main() {
     await expectLater(account.switchSessionToken('next'), throwsStateError);
     expect(account.sessionToken, 'old');
     expect(account.isLoggedIn.value, isTrue);
+    expect(GStorage.accountChange.pending, isFalse);
     expect(GStorage.articleDb.containsKey('article'), isTrue);
     expect(ReadSyncService.pendingReadItems.single.entryId, 'article');
     expect(AccountSessionGuard.isTransitioning, isFalse);
@@ -79,6 +103,7 @@ void main() {
       expect(calls, 1);
       expect(AccountSessionGuard.isTransitioning, isTrue);
       expect(account.sessionToken, isNull);
+      expect(SettingsBackupService.exportSettings, throwsStateError);
       resume.complete();
       await Future.wait([first, second]);
       expect(account.sessionToken, 'two');
@@ -87,25 +112,175 @@ void main() {
     },
   );
 
-  test('a failed credential write restores the previous token', () async {
-    ArticleVideoCacheService.setCacheManagerForTesting(
-      _MediaCache(() async {}),
-    );
+  test(
+    'a failed credential write retains the old account and local data',
+    () async {
+      var cleared = false;
+      ArticleVideoCacheService.setCacheManagerForTesting(
+        _MediaCache(() async {
+          cleared = true;
+        }),
+      );
+      await GStorage.setting.put(StorageKeys.sessionToken, 'old');
+      await GStorage.setting.put(StorageKeys.foloAccountProfile, {
+        'name': 'Old',
+      });
+      await GStorage.articleDb.put('article', {'title': 'Old article'});
+      await GStorage.readHistory.put('article', 12345);
+      await GStorage.summaries.put('article', 'summary');
+      ReadSyncService.enqueue('article', isInbox: false);
+      await expectLater(
+        account.applyAccountChange<void>(
+          nextSessionToken: 'next',
+          persist: () async {
+            await GStorage.setting.put(StorageKeys.sessionToken, 'next');
+            throw StateError('incomplete import');
+          },
+        ),
+        throwsStateError,
+      );
+      expect(account.sessionToken, 'old');
+      expect(account.isLoggedIn.value, isTrue);
+      expect(account.profile.value?.name, 'Old');
+      expect(GStorage.articleDb.get('article'), {'title': 'Old article'});
+      expect(GStorage.readHistory.get('article'), 12345);
+      expect(GStorage.summaries.get('article'), 'summary');
+      expect(ReadSyncService.pendingReadItems.single.entryId, 'article');
+      expect(cleared, isFalse);
+      expect(GStorage.accountChange.pending, isFalse);
+      expect(AccountSessionGuard.isTransitioning, isFalse);
+    },
+  );
+
+  test(
+    'a failed rollback blocks workers until a same-token retry recovers',
+    () async {
+      final setting = GStorage.setting;
+      await setting.put(StorageKeys.sessionToken, 'old');
+      await GStorage.readHistory.put('article', 12345);
+      GStorage.setting = _RollbackFailure(setting);
+      try {
+        await expectLater(
+          account.applyAccountChange<void>(
+            nextSessionToken: 'next',
+            persist: () async {
+              await GStorage.setting.put(StorageKeys.sessionToken, 'next');
+              throw StateError('incomplete import');
+            },
+          ),
+          throwsStateError,
+        );
+        expect(setting.get(StorageKeys.sessionToken), 'next');
+        expect(account.sessionToken, 'old');
+        expect(GStorage.accountChange.pending, isTrue);
+        expect(LlmOperation().isCurrent, isFalse);
+        expect(SettingsBackupService.exportSettings, throwsStateError);
+      } finally {
+        GStorage.setting = setting;
+        await account.switchSessionToken('old');
+      }
+      expect(setting.get(StorageKeys.sessionToken), 'old');
+      expect(GStorage.readHistory.get('article'), 12345);
+      expect(GStorage.accountChange.pending, isFalse);
+      expect(LlmOperation().isCurrent, isTrue);
+    },
+  );
+
+  test('a mismatched stored credential never starts cleanup', () async {
     await GStorage.setting.put(StorageKeys.sessionToken, 'old');
+    await GStorage.articleDb.put('article', {'title': 'Old article'});
     await expectLater(
       account.applyAccountChange<void>(
         nextSessionToken: 'next',
-        persist: () async {
-          await GStorage.setting.put(StorageKeys.sessionToken, 'next');
-          throw StateError('incomplete import');
-        },
+        persist: () async {},
       ),
       throwsStateError,
     );
     expect(account.sessionToken, 'old');
-    expect(account.isLoggedIn.value, isTrue);
-    expect(AccountSessionGuard.isTransitioning, isFalse);
+    expect(GStorage.articleDb.containsKey('article'), isTrue);
+    expect(GStorage.accountChange.pending, isFalse);
   });
+
+  test(
+    'failed account import rolls back preferences before enabling workers',
+    () async {
+      await GStorage.setting.putAll({
+        StorageKeys.sessionToken: 'old',
+        StorageKeys.deepseekApiKey: 'previous',
+        StorageKeys.articleRelationEnabled: true,
+        'summary_prompt': 'previous prompt',
+      });
+      await GStorage.relationBatches.put('old', {'pending': true});
+      final payload = SettingsBackupService.parseJson(
+        '{"type":"fourier_settings","version":1,"settings":{"session_token":"next",'
+        '"article_relation_enabled":false,"feed_auto_readability_a":true}}',
+      );
+      final initialVersion = FeedAutomation.readability.version.value;
+      ArticleVideoCacheService.setCacheManagerForTesting(
+        _MediaCache(() async => throw StateError('cache unavailable')),
+      );
+      await expectLater(
+        SettingsBackupService.applyPayload(payload, account: account),
+        throwsStateError,
+      );
+      expect(account.sessionToken, 'old');
+      expect(GStorage.setting.get(StorageKeys.deepseekApiKey), 'previous');
+      expect(GStorage.setting.get('summary_prompt'), 'previous prompt');
+      expect(GStorage.setting.get(StorageKeys.articleRelationEnabled), isTrue);
+      expect(GStorage.relationBatches.containsKey('old'), isTrue);
+      expect(FeedAutomation.readability.isEnabled('a'), isFalse);
+      expect(FeedAutomation.readability.version.value, initialVersion);
+      expect(GStorage.accountChange.pending, isFalse);
+    },
+  );
+
+  test(
+    'restart restores an interrupted switch before opening account stores',
+    () async {
+      await GStorage.setting.putAll({
+        StorageKeys.sessionToken: 'old',
+        StorageKeys.foloAccountProfile: {'name': 'Old'},
+      });
+      await GStorage.readHistory.put('article', 42);
+      await GStorage.accountChange.begin([StorageKeys.deepseekApiKey]);
+      await GStorage.setting.putAll({
+        StorageKeys.sessionToken: 'new',
+        StorageKeys.foloAccountProfile: {'name': 'New'},
+        StorageKeys.deepseekApiKey: 'new key',
+      });
+      expect(account.sessionToken, 'old');
+      await GStorage.close();
+      await GStorage.init();
+      final restored = AccountService();
+      expect(restored.sessionToken, 'old');
+      expect(restored.profile.value?.name, 'Old');
+      expect(GStorage.setting.containsKey(StorageKeys.deepseekApiKey), isFalse);
+      expect(GStorage.readHistory.get('article'), 42);
+      expect(GStorage.accountChange.pending, isFalse);
+    },
+  );
+
+  test(
+    'a committed switch survives restart and clears only old account data',
+    () async {
+      await GStorage.setting.put(StorageKeys.sessionToken, 'old');
+      await GStorage.readHistory.put('old', 1);
+      ArticleVideoCacheService.setCacheManagerForTesting(
+        _MediaCache(() async {}),
+      );
+      await account.switchSessionToken(
+        'new',
+        profile: const FoloAccountProfile(name: 'New'),
+        deepseekKey: 'replacement',
+      );
+      await GStorage.close();
+      await GStorage.init();
+      expect(account.sessionToken, 'new');
+      expect(GStorage.setting.get(StorageKeys.deepseekApiKey), 'replacement');
+      expect(GStorage.readHistory.isEmpty, isTrue);
+      expect(GStorage.accountChange.pending, isFalse);
+    },
+  );
 
   test('import updates only affected automation flags without dropping the current token', () async {
     await GStorage.setting.put(StorageKeys.sessionToken, 'same');
@@ -125,10 +300,7 @@ void main() {
     final payload = SettingsBackupService.parseJson(
       '{"type":"fourier_settings","version":1,"settings":{"session_token":" same ","feed_auto_readability_a":true}}',
     );
-    await account.applyAccountChange(
-      nextSessionToken: payload.sessionToken,
-      persist: () => SettingsBackupService.applyPayload(payload),
-    );
+    await SettingsBackupService.applyPayload(payload, account: account);
     expect(events, isNot(contains(true)));
     expect(account.sessionToken, 'same');
     expect(translation.isEnabled('a'), isFalse);
@@ -144,10 +316,7 @@ void main() {
         '{"type":"fourier_settings","version":1,"settings":{"session_token":"   "}}',
       );
       expect(payload.summary.hasFoloCredentials, isFalse);
-      await account.applyAccountChange(
-        nextSessionToken: payload.sessionToken,
-        persist: () => SettingsBackupService.applyPayload(payload),
-      );
+      await SettingsBackupService.applyPayload(payload, account: account);
       expect(account.isLoggedIn.value, isFalse);
       expect(GStorage.setting.get(StorageKeys.sessionToken), isEmpty);
     },

@@ -72,7 +72,7 @@ class _AuthInterceptor extends Interceptor {
       );
       return;
     }
-    if (AccountSessionGuard.isTransitioning) {
+    if (AccountSessionGuard.isTransitioning || GStorage.accountChange.pending) {
       handler.reject(
         DioException(
           requestOptions: options,

@@ -295,12 +295,8 @@ class _SettingsPageState extends State<SettingsPage> {
       await _accountService.switchSessionToken(
         candidate.sessionToken,
         profile: candidate.profile,
+        deepseekKey: deepseekKey,
       );
-      if (deepseekKey.isEmpty) {
-        await GStorage.setting.delete('deepseek_api_key');
-      } else {
-        await GStorage.setting.put('deepseek_api_key', deepseekKey);
-      }
       TranslationService.setApiKey(deepseekKey);
       SummaryService.setApiKey(deepseekKey);
       if (!mounted) return;
@@ -797,10 +793,10 @@ class _SettingsPageState extends State<SettingsPage> {
         }
       }
       await _settingsEdits.replace(
-        () => _accountService.applyAccountChange(
-          nextSessionToken: nextToken.isEmpty ? null : nextToken,
-          nextProfile: candidate?.profile,
-          persist: () => SettingsBackupService.applyPayload(payload),
+        () => SettingsBackupService.applyPayload(
+          payload,
+          account: _accountService,
+          profile: candidate?.profile,
         ),
       );
       unawaited(_accountService.refreshProfileIfMissing());

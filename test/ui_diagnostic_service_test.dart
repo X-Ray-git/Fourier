@@ -87,6 +87,36 @@ void main() {
     },
   );
 
+  test('stack locations keep only package and Dart SDK frames', () {
+    const app = '#0 build (package:fourier/example.dart:11:9)';
+    const sdk = '#1 _run (dart:async/zone.dart:99:2)';
+    final fields = uiErrorDiagnosticFields(
+      'flutter',
+      StateError('failure'),
+      StackTrace.fromString(
+        '$app\n$sdk\n'
+        '#2 main (file:///private/tmp/test.dart:12:34)\n'
+        '#3 main (/Users/example/test.dart:56:78)\n'
+        '#4 main (https://private.example/test.dart:12:34)',
+      ),
+    );
+    expect(fields['stack'], [app, sdk]);
+  });
+
+  test('missing stack uses current frames without local file paths', () {
+    final fields = uiErrorDiagnosticFields(
+      'flutter',
+      StateError('failure'),
+      null,
+    );
+    final frames = fields['stack'] as List<String>;
+    expect(frames, isNotEmpty);
+    expect(
+      frames,
+      everyElement(anyOf(contains('(package:'), contains('(dart:'))),
+    );
+  });
+
   test('overlay and generic widget names exclude keys and type arguments', () {
     for (final entry in {
       'building _OverlayEntryWidget-[LabeledGlobalKey<State>#private]':
@@ -97,7 +127,7 @@ void main() {
       final fields = uiErrorDiagnosticFields(
         'flutter',
         StateError('failure'),
-        null,
+        StackTrace.empty,
         library: 'widgets library',
         context: ErrorDescription(entry.key),
       );

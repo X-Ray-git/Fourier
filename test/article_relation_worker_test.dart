@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fourier/models/article.dart';
 import 'package:fourier/models/article_relation.dart';
+import 'package:fourier/services/account_session_guard.dart';
 import 'package:fourier/services/article_relation_prompt_service.dart';
 import 'package:fourier/services/article_relation_service.dart';
 import 'package:fourier/services/article_relation_worker.dart';
@@ -29,13 +30,13 @@ void main() {
         [
           {
             'type': 'equivalent',
-            'members': ['N001', 'H001'],
+            'members': ['A000003', 'A000001'],
             'topic': '同一篇论文。',
             'confidence': .91,
           },
           {
             'type': 'equivalent',
-            'members': ['H001', 'H002'],
+            'members': ['A000001', 'A000002'],
             'topic': '纯历史。',
           },
         ],
@@ -46,10 +47,11 @@ void main() {
         },
       ),
       {
-        'N001': _node('new-1'),
-        'H001': _node('history-1'),
-        'H002': _node('history-2'),
+        'A000003': _node('new-1'),
+        'A000001': _node('history-1'),
+        'A000002': _node('history-2'),
       },
+      newLabels: {'A000003'},
     );
     expect(result.groups, hasLength(1));
     expect(result.groups.single.kind, ArticleRelationKind.equivalent);
@@ -79,10 +81,11 @@ void main() {
           _response([
             {
               ...fields,
-              'members': ['N001', 'H001'],
+              'members': ['A000003', 'A000001'],
             },
           ]),
-          {'N001': _node('new'), 'H001': _node('old')},
+          {'A000003': _node('new'), 'A000001': _node('old')},
+          newLabels: {'A000003'},
         ),
         throwsFormatException,
       );
@@ -100,7 +103,8 @@ void main() {
             },
           ],
         },
-        {'N001': _node('new-1')},
+        {'A000003': _node('new-1')},
+        newLabels: {'A000003'},
       ),
       throwsFormatException,
     );
@@ -135,6 +139,7 @@ void main() {
   test('稳定标签响应只接受包含本批 new_ids 的关系', () {
     final labels = {
       'A000041': _node('history', sequence: 41),
+      'A000040': _node('older', sequence: 40),
       'A000042': _node('new', sequence: 42),
     };
     final result = ArticleRelationWorker.parseResponse(
@@ -146,7 +151,7 @@ void main() {
               'content':
                   '{"groups":['
                   '{"type":"equivalent","members":["A000041","A000042"],"reason":"有效","topic":"重复原文。","confidence":0.9},'
-                  '{"type":"equivalent","members":["A000041","A000099"],"reason":"无新文章","confidence":0.9}'
+                  '{"type":"equivalent","members":["A000041","A000040"],"topic":"历史文章重复。","reason":"无新文章","confidence":0.9}'
                   ']}',
             },
           },
@@ -261,7 +266,6 @@ void main() {
 
   test('组上下文变化只影响后缀，自定义 Prompt 也保持稳定输入', () async {
     await ArticleRelationPromptService.setPrompt('用户修改的事件规则');
-    expect(ArticleRelationPromptService.usesStableInputSchema, isTrue);
     final old = _node('old', sequence: 1);
     final fresh = _node('new', sequence: 2);
     final first = ArticleRelationWorker.buildUserPayload(
@@ -347,6 +351,91 @@ void main() {
       ),
     );
     expect(ArticleRelationService.pendingArticleIds, ['after-on']);
+  });
+
+  test('取消在途请求后失败的旧批次不重试，也不干扰新代次', () async {
+    await _seedPending(1);
+    final started = Completer<void>();
+    final releaseOld = Completer<void>();
+    final releaseNew = Completer<void>();
+    final batches = <String>[];
+    ArticleRelationWorker.debugRequestOverride = (input) async {
+      batches.add(input.id);
+      if (batches.length == 1) {
+        started.complete();
+        await releaseOld.future;
+        throw StateError('旧请求失败');
+      }
+      await releaseNew.future;
+      return const ArticleRelationApiResult(groups: []);
+    };
+    await ArticleRelationWorker.initialize();
+    ArticleRelationService.notifySummaryQueueIdle();
+    await started.future;
+    ArticleRelationWorker.cancelProcessing();
+    ArticleRelationService.notifySummaryQueueIdle();
+    await _waitUntil(() => batches.length == 2);
+    releaseOld.complete();
+    await _waitForMicrotasks();
+    expect(batches, ['relation-000001', 'relation-000002']);
+    expect(ArticleRelationWorker.processingCount.value, 1);
+    releaseNew.complete();
+    await _waitUntil(() => ArticleRelationWorker.processingCount.value == 0);
+    expect(ArticleRelationWorker.completedThisSession.value, 1);
+    expect(ArticleRelationWorker.failedThisSession.value, 0);
+    expect(ArticleRelationService.pendingCount, 0);
+  });
+
+  test('尾批在途时同篇摘要更新，旧批次失效后重新处理新版', () async {
+    await _seedPending(1);
+    final summaries = <String>[];
+    ArticleRelationWorker.debugRequestOverride = (input) async {
+      summaries.add(input.newNodes.single.summary);
+      if (summaries.length == 1) {
+        await ArticleRelationService.onSummaryCompleted(
+          _article('queued-0'),
+          const SummaryRecord(
+            status: SummaryStatus.done,
+            summaryText: '新版摘要',
+            updatedAt: 2000,
+          ),
+        );
+      }
+      return const ArticleRelationApiResult(groups: []);
+    };
+    await ArticleRelationWorker.initialize();
+    ArticleRelationService.notifySummaryQueueIdle();
+    await _waitUntil(
+      () => ArticleRelationWorker.completedThisSession.value == 1,
+    );
+    expect(summaries, ['摘要 0', '新版摘要']);
+    expect(
+      GStorage.relationBatches.get('relation-000001')['status'],
+      'superseded',
+    );
+    expect(ArticleRelationService.nodeOf('queued-0')?.summary, '新版摘要');
+    expect(ArticleRelationService.pendingCount, 0);
+    expect(ArticleRelationWorker.failedThisSession.value, 0);
+  });
+
+  test('退避期间账号失效不会发出第二次关系请求', () async {
+    await _seedPending(1);
+    final first = Completer<void>();
+    var attempts = 0;
+    ArticleRelationWorker.debugRequestOverride = (input) async {
+      attempts++;
+      if (attempts == 1) first.complete();
+      throw StateError('等待重试');
+    };
+    await ArticleRelationWorker.initialize();
+    ArticleRelationService.notifySummaryQueueIdle();
+    await first.future;
+    await _waitForMicrotasks();
+    AccountSessionGuard.invalidate();
+    await _waitUntil(() => ArticleRelationWorker.processingCount.value == 0);
+    expect(attempts, 1);
+    expect(ArticleRelationWorker.failedThisSession.value, 0);
+    expect(ArticleRelationService.pendingCount, 1);
   });
 
   test('冷启动不冲刷尾批，摘要队列空闲后立即处理', () async {

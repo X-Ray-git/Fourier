@@ -14,7 +14,6 @@ import 'auto_readability_worker.dart';
 import 'auto_summary_worker.dart';
 import 'auto_translation_worker.dart';
 import 'local_article_db_service.dart';
-import 'read_sync_service.dart';
 import 'subscription_catalog_service.dart';
 import 'summary_service.dart';
 import 'translation_service.dart';
@@ -29,10 +28,26 @@ abstract final class AccountDataService {
     ArticleRelationWorker.cancelProcessing();
     AutoSummaryWorker.cancelProcessing();
     AutoTranslationWorker.cancelProcessing();
-    ReadSyncService.clear();
   }
 
   static Future<void> clearForAccountChange() async {
+    try {
+      await _clearStores();
+    } finally {
+      // A partially cleared box must not leave stale data in memory.
+      LocalArticleDbService.invalidateCache();
+      SummaryService.resetForAccountChange();
+      ArticleRelationService.resetForAccountChange();
+      TranslationService.resetForAccountChange();
+      SubscriptionCatalogService.reset();
+      ArticleContentUtils.clearCache();
+      ArticleLengthEstimator.clearCache();
+      UndoService.clear();
+      ArticleStateNotifier.tickAll();
+    }
+  }
+
+  static Future<void> _clearStores() async {
     await Future.wait([
       ArticleImageCacheService.resetForAccountChange(),
       ArticleVideoCacheService.resetForAccountChange(),
@@ -59,15 +74,5 @@ abstract final class AccountDataService {
         )
         .toList(growable: false);
     await GStorage.setting.deleteAll(transientSettingKeys);
-
-    LocalArticleDbService.invalidateCache();
-    SummaryService.resetForAccountChange();
-    ArticleRelationService.resetForAccountChange();
-    TranslationService.resetForAccountChange();
-    SubscriptionCatalogService.reset();
-    ArticleContentUtils.clearCache();
-    ArticleLengthEstimator.clearCache();
-    UndoService.clear();
-    ArticleStateNotifier.tickAll();
   }
 }

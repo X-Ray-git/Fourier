@@ -45,10 +45,6 @@ abstract final class ArticleImageCacheService {
   static const int androidBackgroundArticleLimit = 50;
   static const Duration readCacheRetention = ImageNetworkCache.readGrace;
 
-  /// 失败图片自动重试次数上限。达到上限后停止自动重试，失败记录保留，
-  /// 等待全局刷新时由 [retryFailedPrefetches] 重新排查，或用户手动点击重试。
-  static const int maxAutoRetries = 3;
-
   /// 指数退避间隔：第 1/2/3 次自动重试前分别等待 1s/2s/4s。
   /// 用一次性 [Timer] 调度，无后台轮询。
   static const List<Duration> _autoRetryBackoff = [
@@ -86,7 +82,11 @@ abstract final class ArticleImageCacheService {
   static bool _cleanupRunning = false;
   static bool? _enabledOverrideForTesting;
 
-  static BaseCacheManager get _cacheManager => ImageNetworkCache.instance;
+  @visibleForTesting
+  static BaseCacheManager? cacheManagerForTesting;
+
+  static BaseCacheManager get _cacheManager =>
+      cacheManagerForTesting ?? ImageNetworkCache.instance;
 
   static bool get _enabled =>
       _enabledOverrideForTesting ?? (Platform.isMacOS || Platform.isAndroid);
@@ -181,19 +181,30 @@ abstract final class ArticleImageCacheService {
     return !ArticleImageService.isLikelyAnimatedImage(imageUrl);
   }
 
-  /// URL-level best effort used to avoid mounting known multi-frame codecs in
-  /// offscreen macOS article content. Unknown formats retain the normal path.
-  static bool isLikelyAnimatedImage(String imageUrl) {
-    return !isBackgroundPrefetchable(imageUrl);
-  }
-
-  static Future<File> getImageFile(String articleId, String imageUrl) {
+  static Future<File> getImageFile(String articleId, String imageUrl) async {
+    final account = AccountSessionGuard.revision;
+    if (AccountSessionGuard.isTransitioning) {
+      throw StateError('Account is changing');
+    }
+    final key = cacheKey(articleId, imageUrl);
     registerImage(articleId, imageUrl);
-    return _cacheManager.getSingleFile(
+    final file = await _cacheManager.getSingleFile(
       imageUrl,
-      key: cacheKey(articleId, imageUrl),
+      key: key,
       headers: ArticleImageService.httpHeaders,
     );
+    if (!AccountSessionGuard.isCurrent(account)) {
+      await _removeStaleDownload(articleId, key);
+      throw StateError('Image belongs to a previous account');
+    }
+    return file;
+  }
+
+  static Future<void> _removeStaleDownload(String articleId, String key) async {
+    // Account reset clears this registry. The new account may already have
+    // requested the very same article and URL while the old file was in flight.
+    if (_registeredKeys[articleId]?.contains(key) == true) return;
+    await _cacheManager.removeFile(key);
   }
 
   /// Registers the keys created by CachedNetworkImage so article cleanup can
@@ -204,7 +215,12 @@ abstract final class ArticleImageCacheService {
     int? maxWidth,
     int? maxHeight,
   }) {
-    if (!_enabled || articleId.isEmpty || imageUrl.isEmpty) return;
+    if (AccountSessionGuard.isTransitioning ||
+        !_enabled ||
+        articleId.isEmpty ||
+        imageUrl.isEmpty) {
+      return;
+    }
 
     final baseKey = cacheKey(articleId, imageUrl);
     final keys = _keysFor(articleId);
@@ -294,7 +310,12 @@ abstract final class ArticleImageCacheService {
   }
 
   static Future<void> prefetchUnreadArticle(ArticleModel article) async {
-    if (!_enabled || article.isRead || article.entryId.isEmpty) return;
+    if (AccountSessionGuard.isTransitioning ||
+        !_enabled ||
+        article.isRead ||
+        article.entryId.isEmpty) {
+      return;
+    }
     final content = article.content ?? '';
     if (content.trim().isEmpty) return;
 
@@ -326,7 +347,7 @@ abstract final class ArticleImageCacheService {
   /// Rebuilds the background queue from all locally known unread articles.
   /// The plan is parsed off the UI isolate and ordered article-by-article.
   static Future<void> refresh(List<ArticleModel> articles) async {
-    if (!_enabled) return;
+    if (!_enabled || AccountSessionGuard.isTransitioning) return;
 
     final generation = ++_prefetchGeneration;
     _clearBackgroundQueue();
@@ -408,8 +429,14 @@ abstract final class ArticleImageCacheService {
     required bool foreground,
     bool atFront = false,
   }) {
-    if (task.articleId.isEmpty || task.imageUrl.isEmpty) return;
+    if (AccountSessionGuard.isTransitioning ||
+        task.generation != _prefetchGeneration ||
+        task.articleId.isEmpty ||
+        task.imageUrl.isEmpty) {
+      return;
+    }
     final key = cacheKey(task.articleId, task.imageUrl);
+    registerImage(task.articleId, task.imageUrl);
     if (_runningKeys.contains(key)) return;
     if (_queuedKeys.contains(key)) {
       final foregroundIndex = _foregroundQueue.indexWhere(
@@ -441,7 +468,6 @@ abstract final class ArticleImageCacheService {
       return;
     }
 
-    registerImage(task.articleId, task.imageUrl);
     _queuedKeys.add(key);
     final queue = foreground ? _foregroundQueue : _backgroundQueue;
     if (atFront) {
@@ -490,6 +516,7 @@ abstract final class ArticleImageCacheService {
         );
       } else {
         final cached = await _cacheManager.getFileFromCache(key);
+        if (!AccountSessionGuard.isCurrent(account)) return;
         if (cached == null) {
           await _cacheManager.getSingleFile(
             task.imageUrl,
@@ -498,9 +525,12 @@ abstract final class ArticleImageCacheService {
           );
         }
       }
-      if (!AccountSessionGuard.isCurrent(account) ||
-          (!GStorage.articleDb.containsKey(task.articleId) &&
-              !_activeArticleIds.contains(task.articleId))) {
+      if (!AccountSessionGuard.isCurrent(account)) {
+        await _removeStaleDownload(task.articleId, key);
+        return;
+      }
+      if (!GStorage.articleDb.containsKey(task.articleId) &&
+          !_activeArticleIds.contains(task.articleId)) {
         await _cacheManager.removeFile(key);
         return;
       }
@@ -617,7 +647,25 @@ abstract final class ArticleImageCacheService {
     }
   }
 
-  /// 安排一次带指数退避的自动重试。达到 [maxAutoRetries] 后停止，失败
+  static void _enqueueRetry(
+    String articleId,
+    String imageUrl, {
+    bool prioritize = true,
+  }) {
+    final foreground = _activeArticleIds.contains(articleId);
+    _enqueue(
+      _ImageDownloadTask(
+        articleId: articleId,
+        imageUrl: imageUrl,
+        generation: _prefetchGeneration,
+        forceNetwork: true,
+      ),
+      foreground: foreground,
+      atFront: prioritize && foreground,
+    );
+  }
+
+  /// 安排一次带指数退避的自动重试。退避序列用完后停止，失败
   /// 记录保留，等待全局刷新或手动重试。用一次性 [Timer]，无后台轮询。
   /// Existing timers and queue/running state make repeated calls idempotent.
   /// Exhaustion publishes a final non-retrying state without restarting.
@@ -630,17 +678,7 @@ abstract final class ArticleImageCacheService {
       key,
       onReady: () {
         if (!_failedUrlsFor(task.articleId).contains(task.imageUrl)) return;
-        final foreground = _activeArticleIds.contains(task.articleId);
-        _enqueue(
-          _ImageDownloadTask(
-            articleId: task.articleId,
-            imageUrl: task.imageUrl,
-            generation: _prefetchGeneration,
-            forceNetwork: true,
-          ),
-          foreground: foreground,
-          atFront: foreground,
-        );
+        _enqueueRetry(task.articleId, task.imageUrl);
         _pumpQueue();
         _publishRetryState(key);
       },
@@ -676,17 +714,7 @@ abstract final class ArticleImageCacheService {
     final key = cacheKey(articleId, imageUrl);
     recordFailure(articleId, imageUrl);
     _retryScheduler.reset(key);
-    final foreground = _activeArticleIds.contains(articleId);
-    _enqueue(
-      _ImageDownloadTask(
-        articleId: articleId,
-        imageUrl: imageUrl,
-        generation: _prefetchGeneration,
-        forceNetwork: true,
-      ),
-      foreground: foreground,
-      atFront: foreground,
-    );
+    _enqueueRetry(articleId, imageUrl);
     _pumpQueue();
     _publishRetryState(key);
   }
@@ -714,15 +742,7 @@ abstract final class ArticleImageCacheService {
       for (final imageUrl in urls) {
         final key = cacheKey(articleId, imageUrl);
         _retryScheduler.reset(key);
-        _enqueue(
-          _ImageDownloadTask(
-            articleId: articleId,
-            imageUrl: imageUrl,
-            generation: _prefetchGeneration,
-            forceNetwork: true,
-          ),
-          foreground: _activeArticleIds.contains(articleId),
-        );
+        _enqueueRetry(articleId, imageUrl, prioritize: false);
         _publishRetryState(key);
       }
     }

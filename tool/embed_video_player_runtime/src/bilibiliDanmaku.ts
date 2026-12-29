@@ -39,7 +39,7 @@ export class BilibiliDanmaku {
   private readonly toggleButton: HTMLButtonElement;
   private active: ActiveDanmaku[] = [];
   private enabled = true;
-  private frameId = 0;
+  private frameId?: number;
   private lastMediaTime = -1;
   private width = 0;
   private height = 0;
@@ -54,39 +54,31 @@ export class BilibiliDanmaku {
     if (!context) throw new Error('Canvas 2D is unavailable.');
     this.context = context;
     this.canvas.className = 'fourier-danmaku-canvas';
-    this.container.append(this.canvas);
-
     this.toggleButton = this.createToggleButton();
-    this.installToggleButton();
     this.updateToggleButton();
-
     this.resizeObserver = new ResizeObserver(() => this.resize());
-    this.resizeObserver.observe(this.container);
-    this.resize();
-
-    this.video.addEventListener('seeking', this.handleSeek);
-    this.video.addEventListener('seeked', this.handleSeek);
-    this.video.addEventListener('loadedmetadata', this.preloadNearbySegments);
-    this.video.addEventListener('durationchange', this.preloadNearbySegments);
-    this.video.addEventListener('ended', this.clear);
-    this.frameId = requestAnimationFrame(this.render);
-    this.preloadNearbySegments();
+    try {
+      this.container.append(this.canvas);
+      this.installToggleButton();
+      this.resizeObserver.observe(this.container);
+      this.resize();
+      for (const [event, handler] of Object.entries(this.mediaEvents)) {
+        this.video.addEventListener(event, handler);
+      }
+      this.preloadNearbySegments();
+      this.syncPlayback();
+    } catch (error) {
+      this.dispose();
+      throw error;
+    }
   }
 
   dispose() {
-    cancelAnimationFrame(this.frameId);
+    this.stopRendering();
     this.resizeObserver.disconnect();
-    this.video.removeEventListener('seeking', this.handleSeek);
-    this.video.removeEventListener('seeked', this.handleSeek);
-    this.video.removeEventListener(
-      'loadedmetadata',
-      this.preloadNearbySegments
-    );
-    this.video.removeEventListener(
-      'durationchange',
-      this.preloadNearbySegments
-    );
-    this.video.removeEventListener('ended', this.clear);
+    for (const [event, handler] of Object.entries(this.mediaEvents)) {
+      this.video.removeEventListener(event, handler);
+    }
     this.toggleButton.remove();
     this.canvas.remove();
   }
@@ -100,10 +92,8 @@ export class BilibiliDanmaku {
       event.preventDefault();
       event.stopPropagation();
       this.enabled = !this.enabled;
-      this.clear();
-      this.resetCursors(this.video.currentTime);
       this.updateToggleButton();
-      if (this.enabled) this.preloadNearbySegments();
+      this.resetPlayback();
     });
     return button;
   }
@@ -127,11 +117,10 @@ export class BilibiliDanmaku {
     this.toggleButton.title = this.enabled ? '关闭弹幕' : '开启弹幕';
   }
 
-  private readonly handleSeek = () => {
-    this.clear();
-    this.resetCursors(this.video.currentTime);
-    this.lastMediaTime = this.video.currentTime;
+  private readonly resetPlayback = () => {
+    this.reset(this.video.currentTime);
     this.preloadNearbySegments();
+    this.syncPlayback();
   };
 
   private readonly preloadNearbySegments = () => {
@@ -148,7 +137,6 @@ export class BilibiliDanmaku {
 
   private async loadSegment(segment: number) {
     if (
-      segment < 0 ||
       this.segments.has(segment) ||
       this.loadingSegments.has(segment) ||
       this.failedSegments.has(segment)
@@ -180,27 +168,56 @@ export class BilibiliDanmaku {
     }
   }
 
+  private get shouldRender() {
+    return this.enabled && !this.video.paused && !this.video.seeking && !this.video.ended;
+  }
+
+  private stopRendering() {
+    if (this.frameId === undefined) return;
+    cancelAnimationFrame(this.frameId);
+    this.frameId = undefined;
+  }
+
+  private readonly syncPlayback = () => {
+    if (this.shouldRender) {
+      this.frameId ??= requestAnimationFrame(this.render);
+    } else {
+      this.stopRendering();
+    }
+  };
+
   private readonly render = () => {
+    this.frameId = undefined;
+    if (!this.shouldRender) return;
     const currentTime = this.video.currentTime;
-    if (this.enabled && Number.isFinite(currentTime)) {
+    if (Number.isFinite(currentTime)) {
       if (
         this.lastMediaTime < 0 ||
         currentTime < this.lastMediaTime - 0.2 ||
         currentTime > this.lastMediaTime + 1
       ) {
-        this.clear();
-        this.resetCursors(currentTime);
+        this.reset(currentTime);
       }
       this.preloadNearbySegments();
-      if (!this.video.paused && !this.video.seeking) {
-        this.dispatchEntries(currentTime);
-      }
+      this.dispatchEntries(currentTime);
       this.draw(currentTime);
       this.lastMediaTime = currentTime;
-    } else {
-      this.context.clearRect(0, 0, this.width, this.height);
     }
-    this.frameId = requestAnimationFrame(this.render);
+    this.syncPlayback();
+  };
+
+  private readonly mediaEvents = {
+    play: this.syncPlayback,
+    playing: this.syncPlayback,
+    pause: this.syncPlayback,
+    seeking: this.resetPlayback,
+    seeked: this.resetPlayback,
+    loadedmetadata: this.preloadNearbySegments,
+    durationchange: this.preloadNearbySegments,
+    ended: () => {
+      this.stopRendering();
+      this.clear();
+    }
   };
 
   private dispatchEntries(currentTime: number) {
@@ -297,23 +314,22 @@ export class BilibiliDanmaku {
     this.context.globalAlpha = 1;
   }
 
-  private resetCursors(currentTime: number) {
+  private reset(currentTime: number) {
+    this.clear();
+    this.lastMediaTime = currentTime;
     const progressMs = Math.max(0, currentTime * 1000 - 100);
     for (const state of this.segments.values()) {
       state.cursor = lowerBound(state.entries, progressMs);
     }
-    this.rollingLaneReadyAt.length = 0;
-    this.topLaneReadyAt.length = 0;
-    this.bottomLaneReadyAt.length = 0;
   }
 
-  private readonly clear = () => {
+  private clear() {
     this.active = [];
     this.context.clearRect(0, 0, this.width, this.height);
     this.rollingLaneReadyAt.length = 0;
     this.topLaneReadyAt.length = 0;
     this.bottomLaneReadyAt.length = 0;
-  };
+  }
 
   private resize() {
     const bounds = this.container.getBoundingClientRect();
@@ -332,8 +348,14 @@ export class BilibiliDanmaku {
       0,
       0
     );
-    this.clear();
-    this.resetCursors(this.video.currentTime);
+    // Resizing resets the canvas. Reflow the visible entries once, including
+    // while paused, without rewinding segment cursors or starting a frame loop.
+    if (this.active.length) {
+      const visible = this.active;
+      this.clear();
+      for (const item of visible) this.activate(item);
+      this.draw(this.video.currentTime);
+    }
   }
 
   private displayFontSize(sourceSize: number) {

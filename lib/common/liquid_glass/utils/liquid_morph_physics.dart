@@ -177,11 +177,7 @@ class LiquidMorphPhysics {
   /// Identical constants to [openSpring]. The closing "bump" is produced by
   /// injecting [closeVelocityHint] at the moment of close — not by different
   /// spring physics.
-  static const SpringDescription closeSpring = SpringDescription(
-    mass: 1.0,
-    stiffness: 120.0,
-    damping: 16.0,
-  );
+  static const SpringDescription closeSpring = openSpring;
 
   /// Initial velocity hint injected when the close animation starts.
   ///

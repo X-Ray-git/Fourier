@@ -118,7 +118,8 @@
 
 - inline player 和全屏 player 都支持空格播放/暂停，但同一时刻只能由当前可见播放器处理全局按键。
 - 普通 inline video 与 YouTube 自定义播放器共用 `ArticleVideoPlaybackShortcut`：开始播放或点击播放器会把它设为当前播放器，裸 `Space`/媒体播放键在文章其他区域仍控制当前播放器；切到另一播放器时转移归属，widget dispose 时释放。YouTube 的 WKWebView 焦点内外会走同一通道并做短时间去重，不得再分别维护两套全局快捷键。
-- 播放器页面被关闭（Esc/路由弹出）或路由被覆盖（从文章进入相关文章，下层路由保留在栈中）时必须停止 WebView 内的播放：`ShakaEmbedPlayer` 与 `WebEmbedVideoPlayer` 在 dispose 时对页面内全部 `video` 执行 `pause()`，并通过 `TickerMode.valuesOf(context).enabled` 监听路由覆盖（ModalRoute 会关闭非当前路由的 Ticker）主动暂停。若平台 view 销毁延迟导致 dispose 后 WebView 仍存活，dispose 里的 runJavaScript 仍能命中它；相关文章返回后不自动续播。
+- `ShakaEmbedPlayer` 被覆盖时释放播放快捷键并暂停页面视频，尚未起播的会话作废。每个会话的注入脚本只运行一次，失效会话的回调不能重新接管快捷键。
+- 官方回退使用跨域 iframe。已加载的 macOS WebKit 页面被覆盖时，通过 `pauseAllMediaPlayback` 暂停所有帧。原生调用失败、页面仍在加载或平台不支持时，卸载文档并回到封面。退出页面同样卸载官方播放器，返回后需主动播放。
 - 普通 `InlineVideoPlayer` 遵循同一可见性语义：Android 主导航通过保留挂载的 IndexedStack 切页时不会触发 dispose，因此必须同时观察 `TickerMode` 和应用 lifecycle；页面失活、路由被覆盖或应用进入后台都立即暂停并释放全局播放快捷键，返回后不自动续播。初始化中的视频若在网络完成前已失活，也不得在后台开始播放。
 - 进入全屏前，inline player 如果是 `activePlayer`，应暂时释放该身份；全屏页在首帧后请求焦点并接管空格。退出全屏后，inline player 再恢复 `activePlayer` 和焦点。
 - 普通视频全屏页与图片画廊必须通过 root navigator 打开，避免 macOS 分栏详情区的嵌套路由把全屏内容限制在右栏。YouTube/Bilibili 的 WebView 元素全屏继续由系统原生全屏能力接管，不走 Flutter 嵌套路由。
@@ -127,6 +128,7 @@
 ## 普通视频
 
 - 视频不自动循环：controller 初始化后显式 `setLooping(false)`；播放自然结束时停在最后一帧，只有用户再次主动播放才 seek 到开头后继续。这一规则同时适用于 inline 和全屏，因为二者复用同一个 controller。
+- 查询本地缓存后先确认页面仍挂载，再创建原生播放器。读取缓存时核对媒体身份，避免复用旧版本中因查询参数编码冲突而命中的其他视频。详见[普通视频缓存](../architecture/storage-and-cache.html#普通视频缓存)。
 - 文章内普通视频视口固定为 `16:9`，不再用 feed HTML 的 width/height 改变正文布局。poster 和真实视频都在黑色视口内按自身比例 `contain`，允许黑边但禁止裁切、拉伸和加载后重排正文。全屏仍按视频真实比例显示。
 - 普通视频和 YouTube 播放前共用 `MediaPlayButton`：macOS hover 使用手指光标；点击后按钮保持 `64x64`，只把图标替换为转圈。初始化状态必须立即 `setState`，避免网络较慢时用户误以为没有点击成功。
 - `AnimatedOpacity` 不会自动停止命中测试。inline 与全屏视频控制栏隐藏时必须同时 `IgnorePointer`，否则不可见的全屏/退出按钮仍会拦截角落点击。
@@ -164,7 +166,7 @@
 
 ## 共享播放壳与回退
 
-- YouTube 与 Bilibili 的首选链路共用 `ShakaEmbedPlayer`：创建 WebView、35 秒超时、系统全屏、当前播放器快捷键归属、macOS 触控板文章滚动桥、loading 和错误回退都只维护一份。平台 wrapper 只负责生成各自 loopback URI、缩略图/占位和切回官方播放器；不要再复制一份平台 WebView 控制器。
+- YouTube 与 Bilibili 的首选链路共用 `ShakaEmbedPlayer`：创建 WebView、分阶段的 35 秒无进展超时、系统全屏、当前播放器快捷键归属、macOS 触控板文章滚动桥、loading 和错误回退都只维护一份。平台 wrapper 只负责生成各自 loopback URI、缩略图/占位和切回官方播放器；不要再复制一份平台 WebView 控制器。
 - YouTube/Bilibili 官方回退仍共用 `WebEmbedVideoPlayer` 的创建、导航、全屏、加载与错误处理。各平台提供独立解析器、API 和媒体白名单，不要下沉成宽泛的“网页播放器”判断。
 - WebView 必须懒加载：用户点击后才创建原生 WebView，避免长文章一次创建多个 platform view。YouTube 初始显示固定 `16:9` 缩略图；Bilibili 未播放态使用轻量来源占位，不额外请求 API 获取封面。
 - readability 仅保留能被 `YouTubeEmbedInfo` 或 `BilibiliEmbedInfo` 识别的 iframe，仍删除其他 iframe。这个白名单是安全与复杂度边界；新增平台必须使用同样严格的 provider parser，不能直接取消 iframe 清理。
@@ -176,6 +178,7 @@
 
 ## 网络与安全边界
 
+- `playback_proxy.dart` 共享请求头筛选和响应转发。保留 Range，剔除传入的 Cookie、Origin 和 Referer，响应不转发 Set-Cookie。各平台仍分别校验目标与重定向，设置所需请求头。
 - 运行时页面由进程内 `127.0.0.1` 随机端口提供（Bilibili 本地页面），YouTube 播放器改走真实 embed 页面 + 注入。路径包含每次进程随机生成的 256-bit 能力令牌；代理只接受 YouTube/GoogleVideo 明确白名单内的 HTTPS 目标，拒绝用户信息、非 443 端口和相似域名，POST 请求体限制为 2 MiB，媒体响应保持流式转发，并补充 CORS 响应头与 OPTIONS 预检以服务真实 embed 页面的跨源请求。不要把它改成局域网监听或通用开放代理。
 - Bilibili 使用独立的 `127.0.0.1` 随机能力路径服务。媒体代理只接受当前播放 session 中由官方 API 实际返回的完整 HTTPS URL；重定向还必须落在 `bilivideo.com` 或明确的 Akamai 镜像。请求补充 Bilibili Referer/Origin，Range 响应保持流式转发。不要放宽为通用 URL 代理。
 - loopback 服务只在用户点击播放后启动。macOS Release 需要 `com.apple.security.network.server` 与 `NSAllowsLocalNetworking`；Android 的 network security config 只对 `localhost/127.0.0.1` 允许明文 HTTP，外部目标继续强制 HTTPS。服务不得监听 `0.0.0.0` 或局域网地址。

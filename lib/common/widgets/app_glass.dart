@@ -26,27 +26,12 @@ abstract final class AppGlassRadii {
   static const pill = 999.0;
 }
 
-Color appGlassActiveControlFill(
-  BuildContext context, {
-  double accentAlpha = 0.05,
-}) {
-  final cs = Theme.of(context).colorScheme;
-  final isDark = Theme.of(context).brightness == Brightness.dark;
-  final neutralBase = isDark
-      ? Colors.black.withValues(alpha: 0.22)
-      : const Color(0xA6F4F7FC);
-  return Color.alphaBlend(
-    cs.primary.withValues(alpha: accentAlpha),
-    neutralBase,
-  );
-}
-
 class AppGlassControlPalette {
-  final BuildContext context;
-  late final ColorScheme _cs = Theme.of(context).colorScheme;
-  late final bool _isDark = Theme.of(context).brightness == Brightness.dark;
+  final ColorScheme _cs;
+  bool get _isDark => _cs.brightness == Brightness.dark;
 
-  AppGlassControlPalette(this.context);
+  AppGlassControlPalette(BuildContext context)
+    : _cs = Theme.of(context).colorScheme;
 
   Color get primaryForeground => _cs.primary;
   Color get neutralForeground => _cs.onSurface;
@@ -62,7 +47,13 @@ class AppGlassControlPalette {
   }
 
   Color activeFill({double accentAlpha = 0.05}) {
-    return appGlassActiveControlFill(context, accentAlpha: accentAlpha);
+    final neutralBase = _isDark
+        ? Colors.black.withValues(alpha: 0.22)
+        : const Color(0xA6F4F7FC);
+    return Color.alphaBlend(
+      _cs.primary.withValues(alpha: accentAlpha),
+      neutralBase,
+    );
   }
 
   Color activeTint({double darkAlpha = 0.20, double lightAlpha = 0.12}) {
@@ -145,20 +136,9 @@ class AppGlassControlPalette {
     return neutralOverlay(hovered: hovered, pressed: pressed);
   }
 
-  Color optionBorder({
-    required bool selected,
-    required bool hovered,
-    double widthAlpha = 1.0,
-  }) {
-    if (selected) {
-      final border = activeBorder();
-      return border.withValues(alpha: border.a * widthAlpha);
-    }
-    if (hovered) {
-      final border = neutralOverlay(hovered: true, pressed: false);
-      return border.withValues(alpha: border.a * widthAlpha);
-    }
-    return Colors.transparent;
+  Color optionBorder({required bool selected, required bool hovered}) {
+    if (selected) return activeBorder();
+    return neutralOverlay(hovered: hovered, pressed: false);
   }
 
   Color pillFill({required bool active}) {
@@ -172,16 +152,10 @@ class AppGlassControlPalette {
   }
 
   Color compactControlTrackFill() {
-    return (_isDark ? Colors.white : Colors.black).withValues(
-      alpha: _isDark ? 0.05 : 0.05,
-    );
+    return (_isDark ? Colors.white : Colors.black).withValues(alpha: 0.05);
   }
 
   Color disabledFill() => _cs.onSurface.withValues(alpha: 0.03);
-}
-
-AppGlassControlPalette appGlassControlPalette(BuildContext context) {
-  return AppGlassControlPalette(context);
 }
 
 Color appGlassFloatingPanelScrim(BuildContext context) {
@@ -556,29 +530,6 @@ class _NativeBackdropRimPainter extends CustomPainter {
   }
 }
 
-class AppGlassPanel extends StatelessWidget {
-  final Widget child;
-  final double borderRadius;
-  final EdgeInsetsGeometry padding;
-
-  const AppGlassPanel({
-    super.key,
-    required this.child,
-    this.borderRadius = AppGlassRadii.panel,
-    this.padding = const EdgeInsets.all(12),
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return AppGlassSurface(
-      borderRadius: borderRadius,
-      padding: padding,
-      tone: AppGlassTone.panel,
-      child: child,
-    );
-  }
-}
-
 class AppGlassTooltip extends StatefulWidget {
   final String message;
   final Widget child;
@@ -853,9 +804,7 @@ class _AppGlassTooltipBubble extends StatelessWidget {
         child: AppGlassSurface(
           borderRadius: 11,
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-          tone: AppGlassTone.control,
           nativeBackdrop: true,
-          useOwnLayer: false,
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: _tooltipMaxTextWidth),
             child: Text(
@@ -877,7 +826,7 @@ class _AppGlassTooltipBubble extends StatelessWidget {
   }
 }
 
-class AppGlassIconButton extends StatefulWidget {
+class AppGlassIconButton extends StatelessWidget {
   final IconData icon;
   final String tooltip;
   final VoidCallback? onPressed;
@@ -902,7 +851,34 @@ class AppGlassIconButton extends StatefulWidget {
   });
 
   @override
-  State<AppGlassIconButton> createState() => _AppGlassIconButtonState();
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final enabled = onPressed != null;
+    return AppGlassTooltip(
+      message: tooltip,
+      child: AppGlassButtonInteraction(
+        onPressed: onPressed,
+        builder: (hovered, pressed) => AppGlassRoundControlChrome(
+          enabled: enabled,
+          hovered: hovered,
+          pressed: pressed,
+          useOwnLayer: useOwnLayer,
+          nativeBackdrop: nativeBackdrop,
+          size: size,
+          child: Icon(
+            icon,
+            size: iconSize,
+            weight: iconWeight,
+            color: !enabled
+                ? cs.onSurfaceVariant.withValues(alpha: 0.58)
+                : selected
+                ? cs.primary
+                : cs.onSurface,
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class AppGlassRoundControlChrome extends StatelessWidget {
@@ -927,7 +903,7 @@ class AppGlassRoundControlChrome extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final controls = appGlassControlPalette(context);
+    final controls = AppGlassControlPalette(context);
     final fill = controls.subtleNeutralOverlay(
       hovered: enabled && hovered,
       pressed: enabled && pressed,
@@ -1144,124 +1120,73 @@ class AppMobileGlassSheet extends StatelessWidget {
   }
 }
 
-class _AppGlassIconButtonState extends State<AppGlassIconButton> {
+class AppGlassButtonInteraction extends StatefulWidget {
+  const AppGlassButtonInteraction({
+    super.key,
+    required this.onPressed,
+    required this.builder,
+    this.pressedScale = 0.96,
+    this.duration = const Duration(milliseconds: 120),
+  });
+
+  final VoidCallback? onPressed;
+  final Widget Function(bool hovered, bool pressed) builder;
+  final double pressedScale;
+  final Duration duration;
+
+  @override
+  State<AppGlassButtonInteraction> createState() =>
+      _AppGlassButtonInteractionState();
+}
+
+class _AppGlassButtonInteractionState extends State<AppGlassButtonInteraction> {
   bool _hovered = false;
   bool _pressed = false;
 
   @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final enabled = widget.onPressed != null;
-    return AppGlassTooltip(
-      message: widget.tooltip,
-      child: MouseRegion(
-        cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
-        onEnter: enabled ? (_) => setState(() => _hovered = true) : null,
-        onExit: enabled
-            ? (_) => setState(() {
-                _hovered = false;
-                _pressed = false;
-              })
-            : null,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapDown: enabled ? (_) => setState(() => _pressed = true) : null,
-          onTapUp: enabled ? (_) => setState(() => _pressed = false) : null,
-          onTapCancel: enabled ? () => setState(() => _pressed = false) : null,
-          onTap: widget.onPressed,
-          child: AnimatedScale(
-            scale: _pressed ? 0.96 : 1.0,
-            duration: const Duration(milliseconds: 120),
-            curve: Curves.easeOutCubic,
-            child: AppGlassRoundControlChrome(
-              enabled: enabled,
-              hovered: _hovered,
-              pressed: _pressed,
-              useOwnLayer: widget.useOwnLayer,
-              nativeBackdrop: widget.nativeBackdrop,
-              size: widget.size,
-              child: Icon(
-                widget.icon,
-                size: widget.iconSize,
-                weight: widget.iconWeight,
-                color: !enabled
-                    ? cs.onSurfaceVariant.withValues(alpha: 0.58)
-                    : widget.selected
-                    ? cs.primary
-                    : cs.onSurface,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
+  void didUpdateWidget(AppGlassButtonInteraction oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.onPressed == null) {
+      _hovered = false;
+      _pressed = false;
+    }
   }
-}
 
-class AppGlassBadge extends StatelessWidget {
-  final int count;
-  final bool selected;
-  final int maxCount;
-  final EdgeInsetsGeometry? margin;
-
-  const AppGlassBadge({
-    super.key,
-    required this.count,
-    this.selected = false,
-    this.maxCount = 99,
-    this.margin,
-  });
+  void _release() {
+    // Disabling a recognizer can synchronously cancel a tap during build.
+    if (_pressed) setState(() => _pressed = false);
+  }
 
   @override
   Widget build(BuildContext context) {
-    if (count <= 0) return const SizedBox.shrink();
-
-    final cs = Theme.of(context).colorScheme;
-    final controls = appGlassControlPalette(context);
-    final displayText = count > maxCount ? '$maxCount+' : count.toString();
-    final isWide = displayText.length > 1;
-    final foreground = selected ? cs.primary : cs.onSurfaceVariant;
-    final fill = selected
-        ? controls.activeFill(accentAlpha: 0.05)
-        : cs.onSurface.withValues(alpha: 0.05);
-
-    return SelectionContainer.disabled(
-      child: AppGlassSurface(
-        margin: margin,
-        borderRadius: 999,
-        padding: EdgeInsets.zero,
-        tone: AppGlassTone.control,
-        useOwnLayer: false,
-        child: Container(
-          constraints: BoxConstraints(
-            minWidth: isWide ? 22 : 18,
-            minHeight: 18,
-          ),
-          padding: EdgeInsets.symmetric(
-            horizontal: isWide ? 6 : 0,
-            vertical: 2,
-          ),
-          decoration: BoxDecoration(
-            color: fill,
-            borderRadius: BorderRadius.circular(999),
-          ),
-          alignment: Alignment.center,
-          child: Text(
-            displayText,
-            style: TextStyle(
-              fontSize: 10,
-              height: 1,
-              fontWeight: FontWeight.w800,
-              color: foreground,
-            ),
-          ),
+    final enabled = widget.onPressed != null;
+    return MouseRegion(
+      cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
+      onEnter: enabled ? (_) => setState(() => _hovered = true) : null,
+      onExit: enabled
+          ? (_) => setState(() {
+              _hovered = false;
+              _pressed = false;
+            })
+          : null,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: enabled ? (_) => setState(() => _pressed = true) : null,
+        onTapUp: enabled ? (_) => _release() : null,
+        onTapCancel: enabled ? _release : null,
+        onTap: widget.onPressed,
+        child: AnimatedScale(
+          scale: _pressed ? widget.pressedScale : 1,
+          duration: widget.duration,
+          curve: Curves.easeOutCubic,
+          child: widget.builder(_hovered, _pressed),
         ),
       ),
     );
   }
 }
 
-class AppGlassButton extends StatefulWidget {
+class AppGlassButton extends StatelessWidget {
   final String label;
   final IconData? icon;
   final String? tooltip;
@@ -1284,111 +1209,87 @@ class AppGlassButton extends StatefulWidget {
   });
 
   @override
-  State<AppGlassButton> createState() => _AppGlassButtonState();
-}
-
-class _AppGlassButtonState extends State<AppGlassButton> {
-  bool _hovered = false;
-  bool _pressed = false;
-
-  @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final controls = appGlassControlPalette(context);
-    final enabled = widget.onPressed != null;
-    final foreground = controls.foregroundFor(widget.role);
-    final fill = !enabled
-        ? controls.disabledFill()
-        : _pressed
-        ? controls.rolePressedFill(widget.role)
-        : _hovered
-        ? controls.roleHoverFill(widget.role)
-        : controls.roleRestFill(widget.role);
-    final content = AppGlassSurface(
-      borderRadius: 12,
-      padding: EdgeInsets.zero,
-      tone: AppGlassTone.control,
-      interactive: enabled,
-      nativeBackdrop: true,
-      staticMaterial: Platform.isMacOS,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 140),
-        curve: Curves.easeOutCubic,
-        height: widget.height,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        decoration: BoxDecoration(
-          color: fill,
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          mainAxisSize: widget.expand ? MainAxisSize.max : MainAxisSize.min,
-          children: [
-            if (widget.loading || widget.icon != null) ...[
-              if (widget.loading)
-                SizedBox.square(
-                  dimension: 15,
-                  child: DiagnosticActivityMarker(
-                    kind: AnimationActivityKind.controlSpinner,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 1.8,
-                      color: foreground,
+    final controls = AppGlassControlPalette(context);
+    final enabled = onPressed != null;
+    final foreground = controls.foregroundFor(role);
+    final button = SelectionContainer.disabled(
+      child: AppGlassButtonInteraction(
+        onPressed: onPressed,
+        pressedScale: 0.985,
+        duration: const Duration(milliseconds: 110),
+        builder: (hovered, pressed) {
+          final fill = !enabled
+              ? controls.disabledFill()
+              : pressed
+              ? controls.rolePressedFill(role)
+              : hovered
+              ? controls.roleHoverFill(role)
+              : controls.roleRestFill(role);
+          final content = AppGlassSurface(
+            borderRadius: 12,
+            padding: EdgeInsets.zero,
+            tone: AppGlassTone.control,
+            nativeBackdrop: true,
+            staticMaterial: Platform.isMacOS,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 140),
+              curve: Curves.easeOutCubic,
+              height: height,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: BoxDecoration(
+                color: fill,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
+                children: [
+                  if (loading || icon != null) ...[
+                    if (loading)
+                      SizedBox.square(
+                        dimension: 15,
+                        child: DiagnosticActivityMarker(
+                          kind: AnimationActivityKind.controlSpinner,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 1.8,
+                            color: foreground,
+                          ),
+                        ),
+                      )
+                    else
+                      Icon(icon, size: 17, color: foreground),
+                    const SizedBox(width: 7),
+                  ],
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: enabled
+                            ? foreground
+                            : cs.onSurfaceVariant.withValues(alpha: 0.62),
+                      ),
                     ),
                   ),
-                )
-              else
-                Icon(widget.icon, size: 17, color: foreground),
-              const SizedBox(width: 7),
-            ],
-            Flexible(
-              child: Text(
-                widget.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: enabled
-                      ? foreground
-                      : cs.onSurfaceVariant.withValues(alpha: 0.62),
-                ),
+                ],
               ),
             ),
-          ],
-        ),
-      ),
-    );
+          );
 
-    final button = SelectionContainer.disabled(
-      child: MouseRegion(
-        cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
-        onEnter: enabled ? (_) => setState(() => _hovered = true) : null,
-        onExit: enabled
-            ? (_) => setState(() {
-                _hovered = false;
-                _pressed = false;
-              })
-            : null,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapDown: enabled ? (_) => setState(() => _pressed = true) : null,
-          onTapUp: enabled ? (_) => setState(() => _pressed = false) : null,
-          onTapCancel: enabled ? () => setState(() => _pressed = false) : null,
-          onTap: widget.onPressed,
-          child: AnimatedScale(
-            scale: _pressed ? 0.985 : 1,
-            duration: const Duration(milliseconds: 110),
-            curve: Curves.easeOutCubic,
-            child: widget.expand
-                ? SizedBox(width: double.infinity, child: content)
-                : content,
-          ),
-        ),
+          return expand
+              ? SizedBox(width: double.infinity, child: content)
+              : content;
+        },
       ),
     );
-    final tooltip = widget.tooltip;
-    if (tooltip == null || tooltip.trim().isEmpty) return button;
-    return AppGlassTooltip(message: tooltip, child: button);
+    final message = tooltip;
+    if (message == null || message.trim().isEmpty) return button;
+    return AppGlassTooltip(message: message, child: button);
   }
 }
 
@@ -1525,7 +1426,6 @@ class AppGlassTextField extends StatelessWidget {
           borderRadius: 12,
           padding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
           tone: AppGlassTone.control,
-          interactive: true,
           nativeBackdrop: true,
           staticMaterial: Platform.isMacOS,
           child: Column(

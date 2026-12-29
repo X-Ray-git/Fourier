@@ -3,11 +3,10 @@ import 'package:flutter/material.dart';
 /// 带有透明背景和 Hero 动画支持的路由
 class HeroDialogRoute<T> extends PageRoute<T> {
   HeroDialogRoute({
-    required WidgetBuilder builder,
+    required this._builder,
     super.settings,
     super.fullscreenDialog,
-  }) : _builder = builder,
-       super();
+  });
 
   final WidgetBuilder _builder;
 

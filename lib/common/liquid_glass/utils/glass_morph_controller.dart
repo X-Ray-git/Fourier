@@ -1,6 +1,8 @@
 import 'package:flutter/animation.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/physics.dart';
+import 'package:flutter/scheduler.dart';
+
 import 'liquid_morph_physics.dart';
 export 'liquid_morph_physics.dart' show LiquidMorphState, MorphPhase;
 
@@ -128,10 +130,6 @@ class GlassMorphController extends ChangeNotifier {
 
   /// Whether the reduced-motion accessibility flag is currently active.
   ///
-  /// When `true`, [_effectiveSpring] returns the [MorphSpeed.instant] spring
-  /// regardless of the [speed] parameter, producing a near-instant transition
-  /// that respects the platform accessibility setting.
-  ///
   /// Set this from `didChangeDependencies()` in your widget using
   /// `MediaQuery.of(context).disableAnimations`.
   bool _disableAnimations = false;
@@ -184,13 +182,24 @@ class GlassMorphController extends ChangeNotifier {
   /// }
   /// ```
   ///
-  /// When [disableAnimations] is `true`, both [open] and [close] use the
-  /// [MorphSpeed.instant] spring profile — the overlay appears and disappears
-  /// in a single frame with no bouncing. This satisfies iOS and Android
-  /// "Reduce Motion" / "Remove Animations" accessibility requirements.
+  /// When [disableAnimations] is `true`, [open] and [close] go directly
+  /// to their endpoints without overshooting or bouncing.
   void setDisableAnimations(bool disableAnimations) {
     if (_disableAnimations == disableAnimations) return;
     _disableAnimations = disableAnimations;
+    if (!disableAnimations || !_animationController.isAnimating) return;
+    // didChangeDependencies can run while an overlay's sibling is building.
+    // Finish after that build so listeners can safely update the overlay.
+    final scheduler = SchedulerBinding.instance;
+    if (scheduler.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      scheduler.addPostFrameCallback((_) {
+        if (_disableAnimations && _animationController.isAnimating) {
+          _finishWithoutAnimation();
+        }
+      });
+      return;
+    }
+    _finishWithoutAnimation();
   }
 
   /// Whether reduced-motion override is currently active.
@@ -257,15 +266,6 @@ class GlassMorphController extends ChangeNotifier {
   /// All springs share the 0.73 underdamped ratio
   /// (ζ = damping / (2 × √(stiffness × mass))).
   SpringDescription get _effectiveSpring {
-    // Reduced-motion override: always use the instant (stiffest) spring so the
-    // animation completes in a single frame — no bounce, no teardrop neck.
-    if (_disableAnimations) {
-      return const SpringDescription(
-        mass: 1.0,
-        stiffness: 500.0,
-        damping: 32.4,
-      );
-    }
     switch (speed) {
       case MorphSpeed.slow:
         // ω₀ ≈ 7.7 rad/s, ζ ≈ 0.73
@@ -294,7 +294,17 @@ class GlassMorphController extends ChangeNotifier {
     }
   }
 
+  void _finishWithoutAnimation() {
+    // A zero-duration animation can skip ticks when already at its target.
+    _hasHandedOff = _isClosing;
+    _animationController.animateTo(_isClosing ? 0 : 1, duration: Duration.zero);
+  }
+
   void _runSpring(double target, {required double velocityHint}) {
+    if (_disableAnimations) {
+      _finishWithoutAnimation();
+      return;
+    }
     final sim = SpringSimulation(
       _effectiveSpring,
       _animationController.value,

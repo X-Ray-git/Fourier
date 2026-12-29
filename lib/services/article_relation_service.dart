@@ -9,6 +9,7 @@ import '../common/constants/constants.dart';
 import '../models/article.dart';
 import '../models/article_relation.dart';
 import '../utils/storage.dart';
+import 'llm_operation.dart';
 import 'local_article_db_service.dart';
 import 'summary_service.dart';
 
@@ -117,15 +118,18 @@ abstract final class ArticleRelationService {
   }
 
   static Future<void> initialize() async {
+    final operation = LlmOperation();
     await migrateToSingleKind();
-    if (!isEnabled) return;
+    if (!operation.isCurrent || !isEnabled) return;
     if (_initialized) return;
     _initialized = true;
     final box = GStorage.articleRelations;
     if (box.get(_activationKey) is! int) {
-      await box.put(_activationKey, DateTime.now().millisecondsSinceEpoch);
-      await box.put(_pendingKey, <String>[]);
-      await box.put(_historyKey, <String>[]);
+      await box.putAll({
+        _activationKey: DateTime.now().millisecondsSinceEpoch,
+        _pendingKey: <String>[],
+        _historyKey: <String>[],
+      });
       recordsVersion.value++;
       return;
     }
@@ -134,19 +138,25 @@ abstract final class ArticleRelationService {
 
   /// v5 preserves every historical group and queue entry. Only the kind changes;
   /// write the schema marker last so an interrupted conversion can safely resume.
-  static Future<void> migrateToSingleKind() => _serialWrite(() async {
-    final box = GStorage.articleRelations;
-    if (box.get(_schemaKey) == schemaVersion) return;
-    _epoch++;
-    for (final key in box.keys.whereType<String>().toList()) {
-      if (!key.startsWith(_groupPrefix)) continue;
-      final raw = box.get(key);
-      if (raw is! Map) continue;
-      await box.put(key, {...raw, 'kind': 'equivalent'});
-    }
-    await box.put(_schemaKey, schemaVersion);
-    recordsVersion.value++;
-  });
+  static Future<void> migrateToSingleKind() {
+    final operation = LlmOperation();
+    return _serialWrite(() async {
+      if (!operation.isCurrent) return;
+      final box = GStorage.articleRelations;
+      if (box.get(_schemaKey) == schemaVersion) return;
+      _epoch++;
+      for (final key in box.keys.whereType<String>().toList()) {
+        if (!operation.isCurrent) return;
+        if (!key.startsWith(_groupPrefix)) continue;
+        final raw = box.get(key);
+        if (raw is! Map) continue;
+        await box.put(key, {...raw, 'kind': 'equivalent'});
+      }
+      if (!operation.isCurrent) return;
+      await box.put(_schemaKey, schemaVersion);
+      recordsVersion.value++;
+    });
+  }
 
   /// 摘要完成并落盘后的唯一正常入队入口。
   static Future<void> onSummaryCompleted(
@@ -154,8 +164,10 @@ abstract final class ArticleRelationService {
     SummaryRecord record,
   ) async {
     if (!isEnabled) return;
+    final operation = LlmOperation();
     final activationWasMissing = activatedAt == null;
     await initialize();
+    if (!operation.isCurrent) return;
     final summary = (record.summaryText ?? '').trim();
     final activation = activatedAt;
     if (!record.isSummarized ||
@@ -177,7 +189,9 @@ abstract final class ArticleRelationService {
       for (final article in LocalArticleDbService.readAllArticles())
         article.entryId: article,
     };
-    for (final key in GStorage.summaries.keys.whereType<String>()) {
+    final operation = LlmOperation();
+    for (final key in GStorage.summaries.keys.whereType<String>().toList()) {
+      if (!operation.isCurrent || !isEnabled) return;
       final raw = GStorage.summaries.get(key);
       if (raw is! Map || raw['status'] != SummaryStatus.done.name) continue;
       final record = SummaryRecord.fromJson(raw.cast<dynamic, dynamic>());
@@ -197,8 +211,10 @@ abstract final class ArticleRelationService {
     bool schedule = true,
     bool allowInitial = false,
   }) {
+    final operation = LlmOperation();
     return _serialWrite(() async {
-      if (!isEnabled ||
+      if (!operation.isCurrent ||
+          !isEnabled ||
           (!allowInitial && record.updatedAt < (activatedAt ?? 0))) {
         return;
       }
@@ -215,7 +231,7 @@ abstract final class ArticleRelationService {
         pending.add(article.entryId);
         await GStorage.articleRelations.put(_pendingKey, pending);
         recordsVersion.value++;
-        if (schedule && pending.length >= batchSize) {
+        if (operation.isCurrent && schedule && pending.length >= batchSize) {
           _scheduler?.call(flushPartial: false);
         }
         return;
@@ -245,7 +261,7 @@ abstract final class ArticleRelationService {
         _pendingKey: pending,
       });
       recordsVersion.value++;
-      if (schedule && pending.length >= batchSize) {
+      if (operation.isCurrent && schedule && pending.length >= batchSize) {
         _scheduler?.call(flushPartial: false);
       }
     });
@@ -259,9 +275,11 @@ abstract final class ArticleRelationService {
 
   static Future<ArticleRelationBatchInput?> prepareNextBatch({
     required bool flushPartial,
+    LlmOperation? operation,
   }) {
+    final task = operation ?? LlmOperation();
     return _serialWrite(() async {
-      if (!isEnabled) return null;
+      if (!task.isCurrent || !isEnabled) return null;
       final pending = _readIds(_pendingKey);
       if (pending.isEmpty || (!flushPartial && pending.length < batchSize)) {
         return null;
@@ -283,6 +301,7 @@ abstract final class ArticleRelationService {
           GStorage.articleRelations.get(_batchSequenceKey) as int? ?? 0;
       batchSequence += 1;
       await GStorage.articleRelations.put(_batchSequenceKey, batchSequence);
+      if (!task.isCurrent) return null;
       return ArticleRelationBatchInput(
         id: 'relation-${batchSequence.toString().padLeft(6, '0')}',
         newNodes: newNodes,
@@ -293,16 +312,35 @@ abstract final class ArticleRelationService {
     });
   }
 
+  /// 同 ID 的新摘要有新的序号。旧批次不能覆盖新版节点或消费其待办。
+  static bool isBatchCurrent(ArticleRelationBatchInput input) {
+    if (!isEnabled || input.epoch != _epoch) return false;
+    for (final node in input.newNodes.followedBy(input.historyNodes)) {
+      final current = nodeOf(node.articleId);
+      if (current == null ||
+          current.sequence != node.sequence ||
+          current.summaryDigest != node.summaryDigest ||
+          current.processedAt != node.processedAt) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   static Future<bool> completeBatch(
     ArticleRelationBatchInput input,
-    List<ArticleRelationCandidateGroup> groups,
-  ) {
+    List<ArticleRelationCandidateGroup> groups, {
+    LlmOperation? operation,
+  }) {
+    final task = operation ?? LlmOperation();
     return _serialWrite(() async {
-      // 开关可能在网络响应返回与串行写入之间关闭，最终提交必须再次核对。
-      if (!isEnabled || input.epoch != _epoch) return false;
+      // 开关、账号或节点均可能在网络响应返回与串行写入之间变化。
+      if (!task.isCurrent || !isBatchCurrent(input)) return false;
       final now = DateTime.now().millisecondsSinceEpoch;
       final newIds = input.newNodes.map((node) => node.articleId).toSet();
-      final pending = _readIds(_pendingKey)..removeWhere(newIds.contains);
+      final pending = _readIds(_pendingKey);
+      if (!pending.toSet().containsAll(newIds)) return false;
+      pending.removeWhere(newIds.contains);
       final history = _readIds(_historyKey)
         ..removeWhere(newIds.contains)
         ..addAll(input.newNodes.map((node) => node.articleId));

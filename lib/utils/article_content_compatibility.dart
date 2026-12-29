@@ -49,20 +49,19 @@ abstract final class ArticleContentCompatibility {
   static void apply(
     dom.DocumentFragment fragment, {
     String? sourceUrl,
-    String? feedId,
     String? feedUrl,
     String? category,
   }) {
     if (InboxEmailCompatibility.appliesTo(category: category)) {
       InboxEmailCompatibility.apply(fragment);
     }
+    final host = Uri.tryParse(sourceUrl?.trim() ?? '')?.host.toLowerCase();
     _normalizeHuggingFaceAuthorBylines(fragment);
-    _removeHuggingFaceAvatars(fragment);
+    _removeHuggingFaceAvatars(fragment, host);
 
     if (AppinnContent.appliesTo(feedUrl)) {
       AppinnContent.apply(fragment);
     }
-    final host = Uri.tryParse(sourceUrl?.trim() ?? '')?.host.toLowerCase();
     if (host == 'marktechpost.com' || host == 'www.marktechpost.com') {
       _removeMarkTechPostCodeControls(fragment);
       _replaceBrokenMarkTechPostExplainers(fragment, sourceUrl!);
@@ -170,7 +169,10 @@ abstract final class ArticleContentCompatibility {
     }
   }
 
-  static void _removeHuggingFaceAvatars(dom.DocumentFragment fragment) {
+  static void _removeHuggingFaceAvatars(
+    dom.DocumentFragment fragment,
+    String? sourceHost,
+  ) {
     final avatars = fragment.querySelectorAll('img').where((image) {
       final source = _imageSource(image);
       if (source.isEmpty) return false;
@@ -181,15 +183,15 @@ abstract final class ArticleContentCompatibility {
           alt.contains('avatar') || classes.contains('rounded-full');
       if (!hasAvatarSemantics) return false;
 
-      final uri = Uri.tryParse(
-        source.startsWith('//') ? 'https:$source' : source,
-      );
-      if (uri?.host.toLowerCase() == 'cdn-avatars.huggingface.co') {
-        return true;
-      }
-
-      final path = uri?.path.toLowerCase() ?? source.toLowerCase();
-      return path.startsWith('/avatars/');
+      final uri = Uri.tryParse(source);
+      if (uri == null) return false;
+      if (uri.host == 'cdn-avatars.huggingface.co') return true;
+      if (!uri.path.toLowerCase().startsWith('/avatars/')) return false;
+      // 旧缓存可能只保留相对路径，已知外站的同名目录不属于该规则。
+      final relative = !uri.hasScheme && !uri.hasAuthority;
+      if (relative && (sourceHost == null || sourceHost.isEmpty)) return true;
+      final host = relative ? sourceHost : uri.host;
+      return host == 'huggingface.co' || host == 'www.huggingface.co';
     }).toList();
 
     for (final avatar in avatars) {

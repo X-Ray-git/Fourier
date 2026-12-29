@@ -12,8 +12,7 @@ abstract final class FoloApiContract {
   static String sessionCookie(String token) =>
       '__Secure-better-auth.session_token=$token';
 
-  static List<FeedModel> parseFeedSubscriptions(Object? data) {
-    if (data is! List) return const [];
+  static List<FeedModel> parseFeedSubscriptions(List<dynamic> data) {
     return data
         .whereType<Map>()
         .map((item) => Map<String, dynamic>.from(item))

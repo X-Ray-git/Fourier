@@ -1,38 +1,8 @@
 import 'dart:ui' as ui;
+
 import 'package:flutter/rendering.dart';
 import 'package:meta/meta.dart';
 
-mixin TransformTrackingRepaintBoundaryMixin on RenderProxyBox {
-  @override
-  GeometryTransformTrackingLayer? get layer =>
-      super.layer as GeometryTransformTrackingLayer?;
-  @override
-  bool get isRepaintBoundary => true;
-  @override
-  OffsetLayer updateCompositedLayer({
-    covariant GeometryTransformTrackingLayer? oldLayer,
-  }) {
-    final layer = oldLayer ??= GeometryTransformTrackingLayer();
-    // ignore: cascade_invocations
-    layer
-      ..renderObject = this
-      ..onTransformChanged = () {
-        if (attached) {
-          onTransformChanged();
-        }
-      };
-    return layer;
-  }
-
-  @mustCallSuper
-  @override
-  void paint(PaintingContext context, ui.Offset offset) {
-    layer!.offset = offset;
-    super.paint(context, offset);
-  }
-
-  void onTransformChanged();
-}
 mixin TransformTrackingRenderObjectMixin on RenderProxyBox {
   @override
   GeometryTransformTrackingLayer? get layer =>

@@ -47,46 +47,20 @@ double _maxStableImageHeight(double width) =>
 double _boundedImageHeight(double height, double width) =>
     height.clamp(0.0, _maxStableImageHeight(width)).toDouble();
 
-double? _stylePixelHeight(String? style) {
-  if (style == null || style.isEmpty) return null;
-  final match = RegExp(
-    r'(?:max-height|height)\s*:\s*(\d+(?:\.\d+)?)\s*px',
-    caseSensitive: false,
-  ).firstMatch(style);
-  if (match == null) return null;
-  return double.tryParse(match.group(1)!);
-}
-
-double? _stylePixelWidth(String? style) {
-  if (style == null || style.isEmpty) return null;
-  final match = RegExp(
-    r'(?:max-width|width)\s*:\s*(\d+(?:\.\d+)?)\s*px',
-    caseSensitive: false,
-  ).firstMatch(style);
-  if (match == null) return null;
-  return double.tryParse(match.group(1)!);
-}
-
-double _imageWidthCap(double maxWidth) {
-  if (maxWidth <= 0) return 0;
-  return maxWidth;
-}
-
 double _resolvedImageWidth(
   double maxWidth, {
   double? imageWidth,
   String? style,
 }) {
-  final cap = _imageWidthCap(maxWidth);
-  if (cap <= 0) return 0;
+  if (maxWidth <= 0) return 0;
 
   final preferredWidth = (imageWidth != null && imageWidth > 0)
       ? imageWidth
-      : _stylePixelWidth(style);
+      : HtmlChunkParser.stylePixelDimension(style, 'width', includeMax: true);
   if (preferredWidth != null && preferredWidth > 0) {
-    return preferredWidth.clamp(1.0, cap).toDouble();
+    return math.min(maxWidth, math.max(1.0, preferredWidth));
   }
-  return cap;
+  return maxWidth;
 }
 
 double _stableImageHeight(
@@ -102,7 +76,11 @@ double _stableImageHeight(
     return _boundedImageHeight(width * imageHeight / imageWidth, width);
   }
 
-  final styleHeight = _stylePixelHeight(style);
+  final styleHeight = HtmlChunkParser.stylePixelDimension(
+    style,
+    'height',
+    includeMax: true,
+  );
   if (styleHeight != null && styleHeight > 0) {
     return _boundedImageHeight(styleHeight, width);
   }
@@ -112,15 +90,12 @@ double _stableImageHeight(
 
 /// 单块渲染器 — 根据 HtmlChunkType 渲染对应 Widget，
 /// 自动包裹 RepaintBoundary。
-/// 修改为 StatefulWidget 并混入 AutomaticKeepAliveClientMixin，
-/// 彻底解决由于列表回收引发 flutter_html 重复解析导致的滑动掉帧问题。
 class HtmlChunkCard extends StatefulWidget {
   final HtmlChunk chunk;
   final String articleId;
   final String articleUrl;
   final double maxWidth;
   final void Function(String imageUrl)? onImageTap;
-  final bool keepAlive;
 
   /// 由活动页面 State 提供的生命周期安全 hover 回调：
   /// [LinkHoverCallback] 只在 State mounted 时写入预览状态，
@@ -136,7 +111,6 @@ class HtmlChunkCard extends StatefulWidget {
     this.articleUrl = '',
     required this.maxWidth,
     this.onImageTap,
-    this.keepAlive = true,
     this.onLinkHover,
     this.contentAnchorKey,
     this.onEmbeddedPointerScroll,
@@ -149,11 +123,10 @@ class HtmlChunkCard extends StatefulWidget {
 class _HtmlChunkCardState extends State<HtmlChunkCard>
     with AutomaticKeepAliveClientMixin {
   @override
-  bool get wantKeepAlive => widget.keepAlive; // 长文虚拟列表可关闭，降低内存峰值
+  bool get wantKeepAlive => true;
 
   // 缓存：避免每次父级重建时重新解析 HTML。
   // flutter_html 的 Html() 调用是 CPU 密集操作（HTML 字符串 → Widget 树）。
-  // 同一篇文章内 chunk 内容不变、主题不变 → 缓存 hit，build 耗时从 ms 级降到 ns 级。
   Widget? _cachedWidget;
   Brightness? _cachedBrightness;
   bool _codeCopied = false;
@@ -175,7 +148,6 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
       _cachedBrightness = null;
       _codeCopied = false;
     }
-    if (oldWidget.keepAlive != widget.keepAlive) updateKeepAlive();
   }
 
   HtmlExtension? _getLinkExtension(BuildContext context) {
@@ -199,8 +171,6 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
       _cachedWidget = _buildContent(context);
       _cachedBrightness = brightness;
     }
-
-    if (_cachedWidget == null) return const SizedBox.shrink();
 
     final content = RepaintBoundary(
       child: widget.contentAnchorKey == null
@@ -226,19 +196,19 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
     HtmlChunkType.authorList => const EdgeInsets.only(bottom: 20),
   };
 
-  Widget? _buildContent(BuildContext context) {
+  Widget _buildContent(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
 
     return switch (widget.chunk.type) {
       HtmlChunkType.heading => _buildHeading(context, colorScheme),
       HtmlChunkType.paragraph => _buildParagraph(context, colorScheme),
-      HtmlChunkType.image => _buildImage(context),
+      HtmlChunkType.image => _buildImage(),
       HtmlChunkType.codeBlock => _buildCodeBlock(context, colorScheme),
       HtmlChunkType.blockquote => _buildBlockquote(context, colorScheme),
-      HtmlChunkType.table => _buildTable(context, colorScheme),
+      HtmlChunkType.table => _buildTable(colorScheme),
       HtmlChunkType.list => _buildList(context, colorScheme),
       HtmlChunkType.horizontalRule => _buildDivider(colorScheme),
-      HtmlChunkType.iframeVideo => _buildMediaPlaceholder(context, colorScheme),
+      HtmlChunkType.iframeVideo => _buildMediaPlaceholder(colorScheme),
       HtmlChunkType.rawHtml => _buildRawHtml(context, colorScheme),
       HtmlChunkType.authorList => _buildAuthorList(context, colorScheme),
     };
@@ -348,7 +318,9 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
                   cursor: SystemMouseCursors.click,
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
-                    onTap: () => _openExternalUrl(author.profileUrl),
+                    onTap: () => ExternalLinkService.openUrlWithFeedback(
+                      author.profileUrl,
+                    ),
                     child: item,
                   ),
                 );
@@ -422,8 +394,6 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
 
   Widget _buildParagraph(BuildContext context, ColorScheme cs) {
     final usesSelectionWorkaround = _usesHtmlSelectionWorkaround(context);
-    // 已经移除了之前错误的 \n\n 合并，此处不需要给不是段落的元素强制套 <p>
-    // 但为了确保样式生效，如果没有外层标签可以套一个 div
     String htmlData = '<div>${widget.chunk.content}</div>';
     if (Theme.of(context).brightness == Brightness.dark) {
       htmlData = HtmlContrastUtils.adjustHtmlContrast(htmlData, cs.surface);
@@ -483,7 +453,7 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
 
   // ── 图片 ──
 
-  Widget _buildImage(BuildContext context) {
+  Widget _buildImage() {
     final imageUrl = widget.chunk.normalizedImageUrl;
     if (imageUrl == null) return const SizedBox.shrink();
     return _ArticleInlineImage(
@@ -493,7 +463,6 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
       imageWidth: widget.chunk.imageWidth,
       imageHeight: widget.chunk.imageHeight,
       style: widget.chunk.attributes['style'],
-      className: widget.chunk.attributes['class'],
       onTap: widget.onImageTap,
     );
   }
@@ -655,7 +624,6 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
       'article',
       'aside',
       'blockquote',
-      'div',
       'figcaption',
       'figure',
       'footer',
@@ -665,7 +633,6 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
       'main',
       'nav',
       'ol',
-      'p',
       'pre',
       'section',
       'table',
@@ -705,7 +672,7 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
 
   // ── 表格 ──
 
-  Widget _buildTable(BuildContext context, ColorScheme cs) {
+  Widget _buildTable(ColorScheme cs) {
     final tableRows = _parseTableRows(widget.chunk.content);
     if (tableRows.isEmpty) return const SizedBox.shrink();
 
@@ -713,7 +680,6 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
       0,
       (maxCount, row) => math.max(maxCount, row.length),
     );
-    if (columnCount == 0) return const SizedBox.shrink();
 
     final columnWidth = math.max(
       112.0,
@@ -746,7 +712,6 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
                 children: [
                   for (var cellIndex = 0; cellIndex < columnCount; cellIndex++)
                     _buildTableCell(
-                      context,
                       cs,
                       cellIndex < tableRows[rowIndex].length
                           ? tableRows[rowIndex][cellIndex]
@@ -789,7 +754,6 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
   }
 
   Widget _buildTableCell(
-    BuildContext context,
     ColorScheme cs,
     _ArticleTableCell cell, {
     required bool isHeader,
@@ -892,13 +856,13 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
 
   // ── 媒体占位 ──
 
-  Widget _buildMediaPlaceholder(BuildContext context, ColorScheme cs) {
+  Widget _buildMediaPlaceholder(ColorScheme cs) {
     final isVideo = widget.chunk.attributes['mediaTag'] == 'video';
     final videoUrl = widget.chunk.imageSrc;
     if (widget.chunk.attributes['mediaUnavailableReason'] == 'missingSource' ||
         videoUrl == null ||
         videoUrl.isEmpty) {
-      return _buildUnavailableMedia(context, cs);
+      return _buildUnavailableMedia(cs);
     }
     final posterUrl = widget.chunk.posterSrc != null
         ? ArticleImageService.toProxiedUrl(widget.chunk.posterSrc)
@@ -910,7 +874,6 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
         ? widget.chunk.imageWidth! / widget.chunk.imageHeight!
         : 16 / 9;
 
-    // 视频 → 内联播放器
     if (isVideo) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 4),
@@ -946,10 +909,10 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
     }
 
     // iframe / 其他 → 静态占位 + 浏览器打开
-    return _buildIframePlaceholder(context, cs, aspectRatio);
+    return _buildIframePlaceholder(posterUrl, cs, aspectRatio);
   }
 
-  Widget _buildUnavailableMedia(BuildContext context, ColorScheme cs) {
+  Widget _buildUnavailableMedia(ColorScheme cs) {
     final mediaTag = widget.chunk.attributes['mediaTag'];
     final (icon, title) = switch (mediaTag) {
       'audio' => (Icons.audio_file_outlined, '音频不可用'),
@@ -995,7 +958,8 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
           if (widget.articleUrl.isNotEmpty) ...[
             const SizedBox(width: 12),
             TextButton.icon(
-              onPressed: () => _openExternalUrl(widget.articleUrl),
+              onPressed: () =>
+                  ExternalLinkService.openUrlWithFeedback(widget.articleUrl),
               icon: const Icon(Icons.open_in_new, size: 16),
               label: const Text('打开原文'),
             ),
@@ -1005,19 +969,12 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
     );
   }
 
-  Future<void> _openExternalUrl(String url) async {
-    await ExternalLinkService.openUrlWithFeedback(url);
-  }
-
   Widget _buildIframePlaceholder(
-    BuildContext context,
+    String? posterUrl,
     ColorScheme cs,
     double aspectRatio,
   ) {
     final url = widget.chunk.imageSrc;
-    final posterUrl = widget.chunk.posterSrc != null
-        ? ArticleImageService.toProxiedUrl(widget.chunk.posterSrc)
-        : null;
 
     return ConstrainedBox(
       constraints: BoxConstraints(maxWidth: widget.maxWidth, maxHeight: 400),
@@ -1190,19 +1147,8 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
         }
 
         final attrs = extensionContext.attributes;
-        double? explicitWidth;
-        double? explicitHeight;
-
-        if (attrs['width'] != null) {
-          explicitWidth = double.tryParse(
-            attrs['width']!.replaceAll(RegExp(r'[^0-9.]'), ''),
-          );
-        }
-        if (attrs['height'] != null) {
-          explicitHeight = double.tryParse(
-            attrs['height']!.replaceAll(RegExp(r'[^0-9.]'), ''),
-          );
-        }
+        var explicitWidth = HtmlChunkParser.pixelDimension(attrs['width']);
+        var explicitHeight = HtmlChunkParser.pixelDimension(attrs['height']);
 
         final isInlineEmoji =
             imageUrl.contains('s.w.org/images/core/emoji') ||
@@ -1223,7 +1169,6 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
             imageWidth: explicitWidth,
             imageHeight: explicitHeight,
             style: attrs['style'],
-            className: attrs['class'],
             onTap: widget.onImageTap,
           );
         }
@@ -1264,10 +1209,19 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
           ),
         );
 
-        Widget rasterImage;
-        if (Platform.isMacOS &&
-            ArticleImageCacheService.isLikelyAnimatedImage(imageUrl)) {
-          rasterImage = MacosManagedAnimatedImage(
+        final Widget image;
+        if (ArticleImageService.isSvg(imageUrl)) {
+          image = ArticleSvgImage(
+            articleId: widget.articleId,
+            imageUrl: imageUrl,
+            width: renderWidth,
+            fit: BoxFit.contain,
+            placeholder: placeholder,
+            errorWidget: errorWidget,
+          );
+        } else if (Platform.isMacOS &&
+            ArticleImageService.isLikelyAnimatedImage(imageUrl)) {
+          image = MacosManagedAnimatedImage(
             imageProvider: CachedNetworkImageProvider(
               imageUrl,
               cacheKey: ArticleImageCacheService.displayCacheKey(
@@ -1287,7 +1241,7 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
                 ),
           );
         } else {
-          rasterImage = CachedNetworkImage(
+          image = CachedNetworkImage(
             imageUrl: imageUrl,
             cacheKey: ArticleImageCacheService.displayCacheKey(
               widget.articleId,
@@ -1309,54 +1263,27 @@ class _HtmlChunkCardState extends State<HtmlChunkCard>
             ),
           );
         }
-        rasterImage = GestureDetector(
-          onTap: widget.onImageTap != null
-              ? () => widget.onImageTap!(imageUrl)
-              : null,
-          onSecondaryTapDown: Platform.isMacOS
-              ? (details) => showInlineImageContextMenu(
-                  context,
-                  details.globalPosition,
-                  imageUrl,
-                )
-              : null,
-          child: rasterImage,
-        );
-
-        final imageWidget = ClipRRect(
+        return ClipRRect(
           borderRadius: BorderRadius.circular(8),
-          child: ArticleImageService.isSvg(imageUrl)
-              ? GestureDetector(
-                  onTap: widget.onImageTap != null
-                      ? () => widget.onImageTap!(imageUrl)
-                      : null,
-                  onSecondaryTapDown: Platform.isMacOS
-                      ? (details) => showInlineImageContextMenu(
-                          context,
-                          details.globalPosition,
-                          imageUrl,
-                        )
-                      : null,
-                  child: ArticleSvgImage(
-                    articleId: widget.articleId,
-                    imageUrl: imageUrl,
-                    width: renderWidth,
-                    fit: BoxFit.contain,
-                    placeholder: placeholder,
-                    errorWidget: errorWidget,
-                  ),
-                )
-              : rasterImage,
+          child: GestureDetector(
+            onTap: widget.onImageTap != null
+                ? () => widget.onImageTap!(imageUrl)
+                : null,
+            onSecondaryTapDown: Platform.isMacOS
+                ? (details) => showInlineImageContextMenu(
+                    context,
+                    details.globalPosition,
+                    imageUrl,
+                  )
+                : null,
+            child: image,
+          ),
         );
-
-        if (isInlineEmoji) return imageWidget;
-        return Center(child: imageWidget);
       },
     );
   }
 }
 
-// 2. 修复：混入 AutomaticKeepAliveClientMixin 以保持状态存活
 class _ArticleInlineImage extends StatefulWidget {
   final String articleId;
   final String imageUrl;
@@ -1364,7 +1291,6 @@ class _ArticleInlineImage extends StatefulWidget {
   final double? imageWidth;
   final double? imageHeight;
   final String? style;
-  final String? className;
   final void Function(String imageUrl)? onTap;
 
   const _ArticleInlineImage({
@@ -1374,7 +1300,6 @@ class _ArticleInlineImage extends StatefulWidget {
     this.imageWidth,
     this.imageHeight,
     this.style,
-    this.className,
     this.onTap,
   });
 
@@ -1493,7 +1418,13 @@ class _ArticleInlineImageState extends State<_ArticleInlineImage>
             onRetry: _retryManually,
           ),
         );
-
+        final placeholder = SizedBox(
+          width: displayWidth,
+          height: displayHeight,
+          child: const Center(
+            child: ImageLoadingPlaceholder(size: 24, strokeWidth: 2),
+          ),
+        );
         return Hero(
           tag: widget.imageUrl,
           child: ArticleImageService.isSvg(widget.imageUrl)
@@ -1504,19 +1435,11 @@ class _ArticleInlineImageState extends State<_ArticleInlineImage>
                   width: displayWidth,
                   fit: BoxFit.contain,
                   onError: _reportFailure,
-                  placeholder: SizedBox(
-                    width: displayWidth,
-                    height: displayHeight,
-                    child: const Center(
-                      child: ImageLoadingPlaceholder(size: 24, strokeWidth: 2),
-                    ),
-                  ),
+                  placeholder: placeholder,
                   errorWidget: errorWidget,
                 )
               : Platform.isMacOS &&
-                    ArticleImageCacheService.isLikelyAnimatedImage(
-                      widget.imageUrl,
-                    )
+                    ArticleImageService.isLikelyAnimatedImage(widget.imageUrl)
               ? MacosManagedAnimatedImage(
                   key: retryKey,
                   imageProvider: CachedNetworkImageProvider(
@@ -1529,13 +1452,7 @@ class _ArticleInlineImageState extends State<_ArticleInlineImage>
                     maxWidth: diskCacheWidth,
                   ),
                   width: displayWidth,
-                  placeholder: SizedBox(
-                    width: displayWidth,
-                    height: displayHeight,
-                    child: const Center(
-                      child: ImageLoadingPlaceholder(size: 24, strokeWidth: 2),
-                    ),
-                  ),
+                  placeholder: placeholder,
                   errorWidget: errorWidget,
                   onLoaded: () =>
                       ArticleImageCacheService.notifyImageLoadedSuccessfully(
@@ -1570,13 +1487,7 @@ class _ArticleInlineImageState extends State<_ArticleInlineImage>
                       width: displayWidth,
                     );
                   },
-                  placeholder: (context, url) => SizedBox(
-                    width: displayWidth,
-                    height: displayHeight,
-                    child: const Center(
-                      child: ImageLoadingPlaceholder(size: 24, strokeWidth: 2),
-                    ),
-                  ),
+                  placeholder: (context, url) => placeholder,
                   errorWidget: (context, url, error) {
                     _reportFailure();
                     return errorWidget;

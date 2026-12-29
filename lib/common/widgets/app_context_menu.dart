@@ -46,9 +46,8 @@ abstract final class AppContextMenu {
           )
         : cs.surfaceContainerHighest;
 
-    final overlayBox = Navigator.of(
-      context,
-    ).overlay?.context.findRenderObject();
+    final overlayBox = Navigator.of(context).overlay?.context
+        .findRenderObject();
     final overlaySize = overlayBox is RenderBox
         ? overlayBox.size
         : MediaQuery.sizeOf(context);
@@ -66,11 +65,7 @@ abstract final class AppContextMenu {
       surfaceTintColor: Colors.transparent,
       items: entries.map((entry) {
         return switch (entry) {
-          AppContextMenuAction<T>() => _actionEntry(
-            context,
-            entry,
-            minWidth: minWidth,
-          ),
+          AppContextMenuAction<T>() => _actionEntry(entry, minWidth: minWidth),
           AppContextMenuDivider<T>() => const PopupMenuDivider(height: 8),
         };
       }).toList(),
@@ -90,7 +85,6 @@ abstract final class AppContextMenu {
   }
 
   static PopupMenuEntry<T> _actionEntry<T>(
-    BuildContext context,
     AppContextMenuAction<T> action, {
     required double minWidth,
   }) {

@@ -142,9 +142,6 @@ class ArticleModel {
       ),
       author: HtmlEntityUtils.decodeNullableText(entry['author'] as String?),
       imageUrl: imageUrl,
-      isRejectedByAi: false,
-      filterReviewed: false,
-      filteredAt: null,
     );
   }
 
@@ -175,9 +172,6 @@ class ArticleModel {
       subscriptionCategory: HtmlEntityUtils.decodeText(
         subscriptionCategory ?? SourceTaxonomy.inboxShortLabel(item),
       ),
-      isRejectedByAi: false,
-      filterReviewed: false,
-      filteredAt: null,
     );
   }
 

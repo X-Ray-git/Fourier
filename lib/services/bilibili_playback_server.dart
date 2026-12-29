@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../utils/bilibili_embed_utils.dart';
+import 'playback_proxy.dart' as proxy;
 
 abstract final class BilibiliPlaybackServer {
   static const _assetRoot = 'assets/embed_video_player';
@@ -22,23 +23,6 @@ abstract final class BilibiliPlaybackServer {
       'Chrome/131.0.0.0 Safari/537.36';
   static const _sessionLifetime = Duration(hours: 1);
   static const _maxSessions = 32;
-  static const _requestHeadersToDrop = {
-    'accept-encoding',
-    'connection',
-    'content-length',
-    'cookie',
-    'host',
-    'origin',
-    'referer',
-    'transfer-encoding',
-  };
-  static const _responseHeadersToDrop = {
-    'connection',
-    'content-length',
-    'set-cookie',
-    'transfer-encoding',
-  };
-
   static final HttpClient _apiClient = HttpClient()
     ..connectionTimeout = const Duration(seconds: 12);
   static final HttpClient _mediaClient = HttpClient()
@@ -101,7 +85,7 @@ abstract final class BilibiliPlaybackServer {
     try {
       final segments = request.uri.pathSegments;
       if (segments.isEmpty || segments.first != state.capability) {
-        await _sendStatus(request.response, HttpStatus.notFound);
+        await proxy.sendStatus(request.response, HttpStatus.notFound);
         return;
       }
 
@@ -120,18 +104,18 @@ abstract final class BilibiliPlaybackServer {
               ContentType('application', 'javascript', charset: 'utf-8'),
             );
           default:
-            await _sendStatus(request.response, HttpStatus.notFound);
+            await proxy.sendStatus(request.response, HttpStatus.notFound);
         }
         return;
       }
 
       if (segments.length < 4 || segments[1] != 'bilibili') {
-        await _sendStatus(request.response, HttpStatus.notFound);
+        await proxy.sendStatus(request.response, HttpStatus.notFound);
         return;
       }
       final session = state.sessions[segments[3]];
       if (session == null) {
-        await _sendStatus(request.response, HttpStatus.notFound);
+        await proxy.sendStatus(request.response, HttpStatus.notFound);
         return;
       }
 
@@ -144,22 +128,25 @@ abstract final class BilibiliPlaybackServer {
           await _proxyMedia(request, session);
         case 'subtitle':
           if (segments.length != 5) {
-            await _sendStatus(request.response, HttpStatus.notFound);
+            await proxy.sendStatus(request.response, HttpStatus.notFound);
             return;
           }
           await _serveSubtitle(request, session, segments[4]);
         case 'danmaku':
           if (segments.length != 5) {
-            await _sendStatus(request.response, HttpStatus.notFound);
+            await proxy.sendStatus(request.response, HttpStatus.notFound);
             return;
           }
           await _serveDanmaku(request, session, segments[4]);
         default:
-          await _sendStatus(request.response, HttpStatus.notFound);
+          await proxy.sendStatus(request.response, HttpStatus.notFound);
       }
     } catch (_) {
       try {
-        await _sendStatus(request.response, HttpStatus.internalServerError);
+        await proxy.sendStatus(
+          request.response,
+          HttpStatus.internalServerError,
+        );
       } catch (_) {
         // The client may have disconnected during a streaming response.
       }
@@ -172,7 +159,7 @@ abstract final class BilibiliPlaybackServer {
     ContentType contentType,
   ) async {
     if (request.method != 'GET' && request.method != 'HEAD') {
-      await _sendStatus(
+      await proxy.sendStatus(
         request.response,
         HttpStatus.methodNotAllowed,
         allow: 'GET, HEAD',
@@ -211,7 +198,7 @@ abstract final class BilibiliPlaybackServer {
     String sessionId,
   ) async {
     if (request.method != 'GET') {
-      await _sendStatus(
+      await proxy.sendStatus(
         request.response,
         HttpStatus.methodNotAllowed,
         allow: 'GET',
@@ -261,7 +248,7 @@ abstract final class BilibiliPlaybackServer {
     String sessionId,
   ) async {
     if (request.method != 'GET' && request.method != 'HEAD') {
-      await _sendStatus(
+      await proxy.sendStatus(
         request.response,
         HttpStatus.methodNotAllowed,
         allow: 'GET, HEAD',
@@ -297,7 +284,7 @@ abstract final class BilibiliPlaybackServer {
     String rawIndex,
   ) async {
     if (request.method != 'GET') {
-      await _sendStatus(
+      await proxy.sendStatus(
         request.response,
         HttpStatus.methodNotAllowed,
         allow: 'GET',
@@ -306,7 +293,7 @@ abstract final class BilibiliPlaybackServer {
     }
     final index = int.tryParse(rawIndex.replaceAll('.vtt', ''));
     if (index == null || index < 0 || index >= session.subtitles.length) {
-      await _sendStatus(request.response, HttpStatus.notFound);
+      await proxy.sendStatus(request.response, HttpStatus.notFound);
       return;
     }
     await _sendText(
@@ -322,7 +309,7 @@ abstract final class BilibiliPlaybackServer {
     String rawSegment,
   ) async {
     if (request.method != 'GET') {
-      await _sendStatus(
+      await proxy.sendStatus(
         request.response,
         HttpStatus.methodNotAllowed,
         allow: 'GET',
@@ -332,7 +319,7 @@ abstract final class BilibiliPlaybackServer {
     final segment = int.tryParse(rawSegment);
     final maxSegment = (session.duration / (6 * 60)).ceil();
     if (segment == null || segment < 1 || segment > maxSegment) {
-      await _sendStatus(request.response, HttpStatus.notFound);
+      await proxy.sendStatus(request.response, HttpStatus.notFound);
       return;
     }
 
@@ -345,7 +332,7 @@ abstract final class BilibiliPlaybackServer {
     final upstream = await requestToBilibili.close();
     if (upstream.statusCode != HttpStatus.ok) {
       await upstream.drain<void>();
-      await _sendStatus(request.response, HttpStatus.badGateway);
+      await proxy.sendStatus(request.response, HttpStatus.badGateway);
       return;
     }
 
@@ -380,7 +367,7 @@ abstract final class BilibiliPlaybackServer {
     _PlaybackSession session,
   ) async {
     if (request.method != 'GET' && request.method != 'HEAD') {
-      await _sendStatus(
+      await proxy.sendStatus(
         request.response,
         HttpStatus.methodNotAllowed,
         allow: 'GET, HEAD',
@@ -391,7 +378,7 @@ abstract final class BilibiliPlaybackServer {
     final target = rawTarget == null ? null : Uri.tryParse(rawTarget);
     if (target == null ||
         !session.allowedMediaUrls.contains(target.toString())) {
-      await _sendStatus(request.response, HttpStatus.badRequest);
+      await proxy.sendStatus(request.response, HttpStatus.badRequest);
       return;
     }
     await _forwardMedia(
@@ -408,14 +395,11 @@ abstract final class BilibiliPlaybackServer {
     String referer, {
     required int redirectsRemaining,
   }) async {
-    final upstream = await _mediaClient.openUrl(localRequest.method, target);
-    upstream.followRedirects = false;
-    localRequest.headers.forEach((name, values) {
-      if (_requestHeadersToDrop.contains(name.toLowerCase())) return;
-      for (final value in values) {
-        upstream.headers.add(name, value);
-      }
-    });
+    final upstream = await proxy.openRequest(
+      _mediaClient,
+      localRequest,
+      target,
+    );
     upstream.headers
       ..set(HttpHeaders.userAgentHeader, _browserUserAgent)
       ..set(HttpHeaders.refererHeader, referer)
@@ -427,16 +411,17 @@ abstract final class BilibiliPlaybackServer {
     final redirectLocation = upstreamResponse.headers.value(
       HttpHeaders.locationHeader,
     );
-    if (_isRedirect(upstreamResponse.statusCode) && redirectLocation != null) {
+    if (proxy.isRedirect(upstreamResponse.statusCode) &&
+        redirectLocation != null) {
       if (redirectsRemaining <= 0) {
         await upstreamResponse.drain<void>();
-        await _sendStatus(localRequest.response, HttpStatus.badGateway);
+        await proxy.sendStatus(localRequest.response, HttpStatus.badGateway);
         return;
       }
       final redirectedTarget = target.resolve(redirectLocation);
       await upstreamResponse.drain<void>();
       if (!isAllowedMediaTarget(redirectedTarget)) {
-        await _sendStatus(localRequest.response, HttpStatus.badGateway);
+        await proxy.sendStatus(localRequest.response, HttpStatus.badGateway);
         return;
       }
       await _forwardMedia(
@@ -448,23 +433,7 @@ abstract final class BilibiliPlaybackServer {
       return;
     }
 
-    final response = localRequest.response;
-    response.statusCode = upstreamResponse.statusCode;
-    upstreamResponse.headers.forEach((name, values) {
-      if (_responseHeadersToDrop.contains(name.toLowerCase())) return;
-      for (final value in values) {
-        response.headers.add(name, value);
-      }
-    });
-    response.headers
-      ..set(HttpHeaders.cacheControlHeader, 'no-store')
-      ..set('X-Content-Type-Options', 'nosniff');
-    if (localRequest.method == 'HEAD') {
-      await upstreamResponse.drain<void>();
-      await response.close();
-      return;
-    }
-    await upstreamResponse.pipe(response);
+    await proxy.forwardResponse(localRequest, upstreamResponse);
   }
 
   static bool isAllowedMediaTarget(Uri target) {
@@ -474,7 +443,7 @@ abstract final class BilibiliPlaybackServer {
       return false;
     }
     final host = target.host.toLowerCase();
-    return _isHostOrSubdomain(host, 'bilivideo.com') ||
+    return proxy.isHostOrSubdomain(host, 'bilivideo.com') ||
         host == 'upos-hz-mirrorakam.akamaized.net';
   }
 
@@ -619,8 +588,8 @@ abstract final class BilibiliPlaybackServer {
       return false;
     }
     final host = target.host.toLowerCase();
-    return _isHostOrSubdomain(host, 'bilibili.com') ||
-        _isHostOrSubdomain(host, 'hdslb.com');
+    return proxy.isHostOrSubdomain(host, 'bilibili.com') ||
+        proxy.isHostOrSubdomain(host, 'hdslb.com');
   }
 
   static String subtitleJsonToVtt(Map<String, dynamic> payload) {
@@ -706,16 +675,6 @@ abstract final class BilibiliPlaybackServer {
     throw const FormatException('Bilibili API response is not an object');
   }
 
-  static bool _isHostOrSubdomain(String host, String domain) =>
-      host == domain || host.endsWith('.$domain');
-
-  static bool _isRedirect(int statusCode) =>
-      statusCode == HttpStatus.movedPermanently ||
-      statusCode == HttpStatus.found ||
-      statusCode == HttpStatus.seeOther ||
-      statusCode == HttpStatus.temporaryRedirect ||
-      statusCode == HttpStatus.permanentRedirect;
-
   static Future<void> _sendText(
     HttpResponse response,
     String body,
@@ -728,16 +687,6 @@ abstract final class BilibiliPlaybackServer {
       ..set('X-Content-Type-Options', 'nosniff');
     response.contentLength = bytes.length;
     response.add(bytes);
-    await response.close();
-  }
-
-  static Future<void> _sendStatus(
-    HttpResponse response,
-    int statusCode, {
-    String? allow,
-  }) async {
-    response.statusCode = statusCode;
-    if (allow != null) response.headers.set(HttpHeaders.allowHeader, allow);
     await response.close();
   }
 }

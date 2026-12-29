@@ -3,13 +3,11 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
-import 'package:intl/intl.dart';
 import 'package:get/get.dart';
 
 import '../../common/widgets/app_badger.dart';
 
 import '../../common/constants/constants.dart';
-import '../../http/feed_http.dart';
 import '../../http/init.dart';
 import '../../models/article.dart';
 import '../../models/feed.dart';
@@ -17,12 +15,8 @@ import '../../common/widgets/feedback_toast.dart';
 import '../../services/account_session_guard.dart';
 import '../../services/account_service.dart';
 import '../../services/article_image_cache_service.dart';
-import '../../services/analysis_event_ledger.dart';
-import '../../services/entry_snapshot_collector.dart';
-import '../../services/content_cache_service.dart';
 import '../../services/feed_silent_settings_service.dart';
 import '../../services/local_article_db_service.dart';
-import '../../services/auto_readability_worker.dart';
 import '../../services/article_state_notifier.dart';
 import '../../services/classification_updates.dart';
 import '../../services/ui_diagnostic_service.dart';
@@ -31,6 +25,7 @@ import '../../services/subscription_catalog_service.dart';
 import '../../utils/storage.dart';
 import '../../utils/article_length_estimator.dart';
 import '../subscriptions/subscriptions_controller.dart';
+import 'article_snapshots.dart';
 
 enum TimelineViewMode { unread, all, read }
 
@@ -58,7 +53,7 @@ class TimelineController extends GetxController {
   final selectedSilentGroupId = RxnString();
   final silentBatchProcessing = false.obs;
 
-  bool _isRefreshingRecentRead = false;
+  int? _refreshingReadRevision;
   bool _isBatchingScopeChange = false;
   bool _reloadAfterAccountChange = false;
   int _timelineListResetVersion = 0;
@@ -72,6 +67,7 @@ class TimelineController extends GetxController {
   final Map<String, FeedModel> _feedMap = {};
   Future<void> Function()? _scrollToTopHandler;
   StreamSubscription<ClassificationBatch>? _classificationSubscription;
+  StreamSubscription<Object?>? _badgeStrategySubscription;
   Worker? _accountWorker;
   Worker? _silentSettingsWorker;
   Worker? _articleStateWorker;
@@ -80,6 +76,11 @@ class TimelineController extends GetxController {
   void onInit() {
     super.onInit();
     ever(allArticles, (_) => _updateAppBadge());
+    if (Platform.isAndroid) {
+      _badgeStrategySubscription = GStorage.setting
+          .watch(key: StorageKeys.badgeStrategy)
+          .listen((_) => _updateAppBadge());
+    }
     ever(selectedFeedId, (_) => _handleScopeFieldChanged());
     ever(selectedCategory, (_) => _handleScopeFieldChanged());
     ever(isSilentSelected, (_) => _handleScopeFieldChanged());
@@ -124,8 +125,11 @@ class TimelineController extends GetxController {
 
   void _handleAccountChanged() {
     _feedMap.clear();
-    articles.clear();
-    allArticles.clear();
+    _cancelDeferredUpdates();
+    _probeLocallyReadIds.clear();
+    _probeReportedReappearedIds.clear();
+    articles.value = [];
+    allArticles.value = [];
     selectedArticle.value = null;
     selectedFeedId.value = null;
     selectedCategory.value = null;
@@ -134,9 +138,11 @@ class TimelineController extends GetxController {
     filterCount.value = 0;
     localSnapshotRevision.value++;
     if (!AccountService.instance.isLoggedIn.value) {
+      _reloadAfterAccountChange = false;
       loadingState.value = const LoadError('请先在“设置”页登录 Folo');
       return;
     }
+    loadingState.value = const Loading();
     if (isSyncing.value) {
       _reloadAfterAccountChange = true;
     } else {
@@ -162,34 +168,37 @@ class TimelineController extends GetxController {
     UiDiagnosticService.action(UiDiagnosticAction.refreshStart);
     try {
       final catalogResult = await SubscriptionCatalogService.sync();
-      if (!AccountSessionGuard.isCurrent(accountRevision)) return;
+      if (isClosed || !AccountSessionGuard.isCurrent(accountRevision)) return;
       _feedMap
         ..clear()
         ..addEntries(
           catalogResult.feeds.map((feed) => MapEntry(feed.feedId, feed)),
         );
 
-      final dataFuture = loadData();
-      final minDuration = Future<void>.delayed(
-        const Duration(milliseconds: 450),
-      );
-      await Future.wait([dataFuture, minDuration]);
-
-      if (showToast) {
-        final count = unreadCount;
-        AppFeedback.success('已刷新', '$count 篇未读');
+      final (complete, _) = await (
+        loadData(),
+        Future<void>.delayed(const Duration(milliseconds: 450)),
+      ).wait;
+      if (isClosed || !AccountSessionGuard.isCurrent(accountRevision)) return;
+      if (showToast && complete) {
+        if (catalogResult.subscriptionsSucceeded &&
+            catalogResult.inboxesSucceeded) {
+          AppFeedback.success('已刷新', '$unreadCount 篇未读');
+        } else {
+          AppFeedback.error('同步未完成', '部分订阅源拉取失败，请稍后重试');
+        }
       }
     } finally {
       UiDiagnosticService.action(UiDiagnosticAction.refreshEnd);
       isSyncing.value = false;
-      if (_reloadAfterAccountChange) {
+      if (_reloadAfterAccountChange && !isClosed) {
         _reloadAfterAccountChange = false;
         unawaited(loadFeedsThenArticles(showToast: false));
       }
     }
   }
 
-  Future<void> loadData() async {
+  Future<bool> loadData() async {
     final accountRevision = AccountSessionGuard.revision;
     unawaited(ReadSyncService.syncPendingReads());
     _loadFromLocalDatabase(resetReason: 'loadData.localCache');
@@ -197,68 +206,42 @@ class TimelineController extends GetxController {
       loadingState.value = const Loading();
     }
 
-    final results = await Future.wait([
-      FeedHttp.collectEntries(view: 0, withContent: true, feedMap: _feedMap),
-      FeedHttp.collectEntries(view: 1, withContent: true, feedMap: _feedMap),
-      FeedHttp.collectAllInboxEntries(limit: 100),
-    ]);
-    if (!AccountSessionGuard.isCurrent(accountRevision)) return;
-
-    final feedsResult = results[0];
-    final socialResult = results[1];
-    final inboxResult = results[2];
-
-    final unreadData = <ArticleModel>[];
-    bool hasError = false;
-
-    if (feedsResult is Success<List<ArticleModel>>) {
-      unreadData.addAll(feedsResult.response);
-    } else if (feedsResult is LoadError<List<ArticleModel>>) {
-      hasError = true;
-      if (allArticles.isEmpty) loadingState.value = feedsResult;
+    final snapshot = await UnreadSnapshot.fetch(_feedMap);
+    if (isClosed || !AccountSessionGuard.isCurrent(accountRevision)) {
+      return false;
     }
-
-    if (socialResult is Success<List<ArticleModel>>) {
-      unreadData.addAll(socialResult.response);
-    } else if (socialResult is LoadError<List<ArticleModel>>) {
-      hasError = true;
+    if (snapshot.failed) {
+      if (allArticles.isEmpty) {
+        loadingState.value = snapshot.error;
+      } else {
+        AppFeedback.error('同步未完成', '未读数据拉取失败，已保留本地文章');
+      }
+      return false;
     }
-
-    if (inboxResult is Success<List<ArticleModel>>) {
-      unreadData.addAll(inboxResult.response);
-    } else if (inboxResult is LoadError<List<ArticleModel>>) {
-      hasError = true;
-    }
-
-    hasError =
-        hasError ||
-        results.any((result) => !EntrySnapshotCollector.isComplete(result));
-    if (hasError && allArticles.isNotEmpty) {
+    if (!snapshot.complete) {
       AppFeedback.error('同步未完成', '部分未读数据拉取失败，请稍后重试');
     }
-
-    final feedsOk = EntrySnapshotCollector.isComplete(feedsResult);
-    final socialOk = EntrySnapshotCollector.isComplete(socialResult);
-    final inboxOk = EntrySnapshotCollector.isComplete(inboxResult);
-
-    _applyUnreadSnapshot(
-      unreadData,
-      feedsOk: feedsOk,
-      socialOk: socialOk,
-      inboxOk: inboxOk,
-      snapshotSequences: {
-        'feeds': EntrySnapshotCollector.sequenceOf(feedsResult),
-        'social': EntrySnapshotCollector.sequenceOf(socialResult),
-        'inbox': EntrySnapshotCollector.sequenceOf(inboxResult),
-      },
-    );
+    final probe = _animationProbeRequested && kDebugMode && Platform.isMacOS;
+    snapshot.apply(onLocalReadConfirmed: probe ? _confirmLocalRead : null);
+    if (probe) {
+      for (final article in snapshot.articles) {
+        if (_probeLocallyReadIds.contains(article.entryId) &&
+            GStorage.readStatus.get(article.entryId) != true) {
+          _logReadStateProbe(
+            article.entryId,
+            'snapshot.missing-local-read-override',
+          );
+        }
+      }
+    }
     _loadFromLocalDatabase(resetReason: 'loadData.unreadSnapshot');
 
     loadingState.value = Success(articles.toList());
     unawaited(
       _refreshArticleImageCache(LocalArticleDbService.readAllArticles()),
     );
-    unawaited(_refreshRecentReadWindow());
+    unawaited(_refreshRecentReadWindow(accountRevision));
+    return snapshot.complete;
   }
 
   Future<void> _refreshArticleImageCache(List<ArticleModel> articles) async {
@@ -272,167 +255,30 @@ class TimelineController extends GetxController {
     }
   }
 
-  int get _readSyncWindowDays {
-    final raw = GStorage.setting.get(
-      StorageKeys.readSyncWindowDays,
-      defaultValue: AppConstants.defaultReadSyncWindowDays,
-    );
-    if (raw is int && raw > 0) return raw;
-    if (raw is String) {
-      final parsed = int.tryParse(raw);
-      if (parsed != null && parsed > 0) return parsed;
-    }
-    return AppConstants.defaultReadSyncWindowDays;
+  void _confirmLocalRead(String entryId) {
+    _logReadStateProbe(entryId, 'snapshot.confirms-local-read');
+    _probeLocallyReadIds.remove(entryId);
+    _probeReportedReappearedIds.remove(entryId);
   }
 
-  void _applyUnreadSnapshot(
-    List<ArticleModel> unreadData, {
-    bool feedsOk = true,
-    bool socialOk = true,
-    bool inboxOk = true,
-    Map<String, int?> snapshotSequences = const {},
-  }) {
-    final unreadIds = unreadData.map((a) => a.entryId).toSet();
-    final localArticles = LocalArticleDbService.readAllArticles();
-
-    for (final local in localArticles) {
-      if (unreadIds.contains(local.entryId)) continue;
-
-      // 按文章类型独立判定：对应 API 失败则跳过，不误标记
-      if (local.category == 'inbox' && !inboxOk) continue;
-      if (local.category == 'social' && !socialOk) continue;
-      // feeds 文章：feeds API 是主数据源，失败则跳过
-      if (!feedsOk && local.category != 'inbox' && local.category != 'social') {
-        continue;
-      }
-
-      final localOverride = LocalArticleDbService.readOverrideOf(local.entryId);
-      final shouldInferRead =
-          LocalArticleDbService.reconcileUnreadSnapshotEntry(
-            local.entryId,
-            appearsUnread: false,
-          );
-      if (!shouldInferRead) {
-        continue;
-      }
-      if (localOverride == true) {
-        _logReadStateProbe(local.entryId, 'snapshot.confirms-local-read');
-        _probeLocallyReadIds.remove(local.entryId);
-        _probeReportedReappearedIds.remove(local.entryId);
-      }
-      // 只更新本地缓存，不创建 readStatus 覆盖（系统推断，非用户操作）
-      LocalArticleDbService.setReadState(
-        local.entryId,
-        true,
-        source: ReadStateChangeSource.syncInference,
-        snapshotSequence:
-            snapshotSequences[local.category == 'inbox'
-                ? 'inbox'
-                : local.category == 'social'
-                ? 'social'
-                : 'feeds'],
-      );
-    }
-
-    // 服务端重新返回文章时，才确认本地“恢复未读”操作。
-    for (final article in unreadData) {
-      LocalArticleDbService.reconcileUnreadSnapshotEntry(
-        article.entryId,
-        appearsUnread: true,
-      );
-    }
-
-    // 未读请求可能早于 mark-read 请求发出，返回的仍是旧快照。
-    // 本地已读覆盖必须保留到某次成功快照明确不再包含该文章。
-    if (_animationProbeRequested && kDebugMode && Platform.isMacOS) {
-      for (final article in unreadData) {
-        if (_probeLocallyReadIds.contains(article.entryId) &&
-            GStorage.readStatus.get(article.entryId) != true) {
-          _logReadStateProbe(
-            article.entryId,
-            'snapshot.missing-local-read-override',
-          );
-        }
-      }
-    }
-
-    LocalArticleDbService.upsertMany(unreadData, defaultReadState: false);
-    AutoReadabilityWorker.enqueueMany(unreadData);
-    ContentCacheService.saveTimelineArticles(unreadData);
-  }
-
-  Future<void> _refreshRecentReadWindow() async {
-    if (_isRefreshingRecentRead || !AccountService.instance.isLoggedIn.value) {
+  Future<void> _refreshRecentReadWindow(int accountRevision) async {
+    if (_refreshingReadRevision == accountRevision ||
+        !AccountService.instance.isLoggedIn.value) {
       return;
     }
-    _isRefreshingRecentRead = true;
-
+    _refreshingReadRevision = accountRevision;
     try {
-      final windowStart = DateTime.now().subtract(
-        Duration(days: _readSyncWindowDays),
-      );
-
-      final readResults = await Future.wait([
-        FeedHttp.getEntries(
-          view: 0,
-          read: true,
-          limit: 200,
-          withContent: true,
-          feedMap: _feedMap,
-        ),
-        FeedHttp.getEntries(
-          view: 1,
-          read: true,
-          limit: 200,
-          withContent: true,
-          feedMap: _feedMap,
-        ),
-      ]);
-
-      final feedsReadResult = readResults[0];
-      final socialReadResult = readResults[1];
-
-      final readData = <ArticleModel>[];
-      if (feedsReadResult is Success<List<ArticleModel>>) {
-        readData.addAll(feedsReadResult.response);
+      final read = await RecentReadWindow.fetch(_feedMap);
+      if (isClosed || !AccountSessionGuard.isCurrent(accountRevision)) return;
+      if (read.articles.isNotEmpty) {
+        LocalArticleDbService.upsertMany(read.articles, defaultReadState: true);
+        _loadFromLocalDatabase(resetReason: 'recentRead.backfill');
       }
-      if (socialReadResult is Success<List<ArticleModel>>) {
-        readData.addAll(socialReadResult.response);
-      }
-
-      // 本地按窗口过滤（不依赖 API 的 publishedAfter 参数语义）
-      final windowedReadData = readData.where((a) {
-        final pub = DateTime.tryParse(a.publishedAt);
-        return pub != null && pub.isAfter(windowStart);
-      }).toList();
-
-      if (windowedReadData.isEmpty) {
-        AppFeedback.info('已同步已读', '最近$_readSyncWindowDays天没有新增已读文章');
-        return;
-      }
-
-      LocalArticleDbService.upsertMany(
-        windowedReadData,
-        defaultReadState: true,
-      );
-      _loadFromLocalDatabase(resetReason: 'recentRead.backfill');
-
-      final earliest = windowedReadData
-          .map(_timeScore)
-          .whereType<int>()
-          .fold<int?>(
-            null,
-            (min, value) => min == null || value < min ? value : min,
-          );
-      if (earliest != null && earliest > 0) {
-        final timeText = DateFormat('MM-dd HH:mm')
-            .format(DateTime.fromMillisecondsSinceEpoch(earliest).toLocal());
-        AppFeedback.success('已同步已读', '最早文章：$timeText');
-      } else {
-        AppFeedback.success('已同步已读', '最近$_readSyncWindowDays天已同步完成');
-      }
+      read.showFeedback();
     } finally {
-      _isRefreshingRecentRead = false;
+      if (_refreshingReadRevision == accountRevision) {
+        _refreshingReadRevision = null;
+      }
     }
   }
 
@@ -547,13 +393,8 @@ class TimelineController extends GetxController {
     };
     if (byId.isEmpty) return;
 
-    for (final entry in byId.entries) {
-      final entryId = entry.key;
-      if (isRead) {
-        GStorage.readStatus.put(entryId, true);
-      } else {
-        GStorage.readStatus.put(entryId, false);
-      }
+    for (final entryId in byId.keys) {
+      GStorage.readStatus.put(entryId, isRead);
       LocalArticleDbService.setReadState(
         entryId,
         isRead,
@@ -566,7 +407,7 @@ class TimelineController extends GetxController {
     allArticles.value = allArticles
         .map(
           (article) => byId.containsKey(article.entryId)
-              ? _copyArticleWithReadState(article, isRead)
+              ? article.copyWith(isRead: isRead)
               : article,
         )
         .toList(growable: false);
@@ -626,13 +467,18 @@ class TimelineController extends GetxController {
     _accountWorker?.dispose();
     _silentSettingsWorker?.dispose();
     _articleStateWorker?.dispose();
+    _badgeStrategySubscription?.cancel();
+    _cancelDeferredUpdates();
+    super.onClose();
+  }
+
+  void _cancelDeferredUpdates() {
     for (final timer in _deferredArticleStateNotificationFallbacks.values) {
       timer.cancel();
     }
     _deferredArticleStateNotificationFallbacks.clear();
     _deferredArticleStateNotifications.clear();
     _deferredReadVisualUpdates.clear();
-    super.onClose();
   }
 
   int get timelineListResetVersion => _timelineListResetVersion;
@@ -714,42 +560,19 @@ class TimelineController extends GetxController {
   int get unreadCount => allArticles
       .where((a) => !a.isRead && !FeedSilentSettingsService.isSilent(a.feedId))
       .length;
-  int get readCount => allArticles
-      .where((a) => a.isRead && !FeedSilentSettingsService.isSilent(a.feedId))
-      .length;
-  int get allCount => allArticles
-      .where((a) => !FeedSilentSettingsService.isSilent(a.feedId))
-      .length;
 
   void _updateAppBadge() {
-    if (Platform.isMacOS) {
-      final unread = unreadCount;
-      if (unread == 0) {
-        AppBadger.removeBadge();
-      } else {
-        AppBadger.updateBadgeCount(unread);
-      }
-      return;
-    }
-
-    final strategy = GStorage.setting.get(
-      StorageKeys.badgeStrategy,
-      defaultValue: 'unread_count',
-    );
-    if (strategy == 'off') {
-      AppBadger.removeBadge();
-      return;
-    }
-
-    final unread = unreadCount;
+    final strategy = Platform.isMacOS
+        ? 'unread_count'
+        : GStorage.setting.get(
+            StorageKeys.badgeStrategy,
+            defaultValue: 'unread_count',
+          );
+    final unread = strategy == 'off' ? 0 : unreadCount;
     if (unread == 0) {
       AppBadger.removeBadge();
     } else {
-      if (strategy == 'dot_only') {
-        AppBadger.updateBadgeCount(1);
-      } else {
-        AppBadger.updateBadgeCount(unread);
-      }
+      AppBadger.updateBadgeCount(strategy == 'dot_only' ? 1 : unread);
     }
   }
 
@@ -880,22 +703,8 @@ class TimelineController extends GetxController {
   }
 
   void _syncSingleArticleFromDb(String entryId) {
-    final idx = allArticles.indexWhere((a) => a.entryId == entryId);
-    if (idx < 0) return;
-
-    final raw = GStorage.articleDb.get(entryId);
-    if (raw is! Map) return;
-
-    final updatedFromDb = ArticleModel.fromCache(
-      Map<String, dynamic>.from(raw),
-    );
-
-    // 保护可能尚未同步到 DB 的本地“已读”状态
-    final localOverride = GStorage.readStatus.get(entryId);
-    final mergedRead = localOverride == true ? true : updatedFromDb.isRead;
-
-    final finalUpdated = updatedFromDb.copyWith(isRead: mergedRead);
-    replaceArticleSnapshot(finalUpdated);
+    final article = LocalArticleDbService.readArticle(entryId);
+    if (article != null) replaceArticleSnapshot(article);
   }
 
   /// Apply an authoritative snapshot together with its derived list/count state.
@@ -934,7 +743,7 @@ class TimelineController extends GetxController {
     final a = allArticles[idx];
     if (a.isRead == isRead) return;
 
-    final updated = _copyArticleWithReadState(a, isRead);
+    final updated = a.copyWith(isRead: isRead);
     if (useIncrementalUnreadRemoval &&
         isRead &&
         selectedMode.value == TimelineViewMode.unread) {
@@ -959,9 +768,5 @@ class TimelineController extends GetxController {
     if (updateSelectedArticle && selectedArticle.value?.entryId == entryId) {
       selectedArticle.value = updated;
     }
-  }
-
-  ArticleModel _copyArticleWithReadState(ArticleModel article, bool isRead) {
-    return article.copyWith(isRead: isRead);
   }
 }

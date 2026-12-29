@@ -13,11 +13,7 @@ void main() {
           Duration(seconds: 2),
           Duration(seconds: 4),
         ],
-        timerFactory: (delay, callback) {
-          final timer = _ManualTimer(delay, callback);
-          timers.add(timer);
-          return timer.cancel;
-        },
+        timerFactory: _manualTimers(timers),
       );
 
       RetryScheduleResult schedule() {
@@ -52,11 +48,7 @@ void main() {
       final timers = <_ManualTimer>[];
       final scheduler = ArticleImageRetryScheduler(
         backoff: const [Duration(seconds: 1), Duration(seconds: 2)],
-        timerFactory: (delay, callback) {
-          final timer = _ManualTimer(delay, callback);
-          timers.add(timer);
-          return timer.cancel;
-        },
+        timerFactory: _manualTimers(timers),
       );
 
       scheduler.schedule('image', onReady: () {}, onExhausted: () {});
@@ -75,11 +67,7 @@ void main() {
       final timers = <_ManualTimer>[];
       final scheduler = ArticleImageRetryScheduler(
         backoff: const [Duration(seconds: 1)],
-        timerFactory: (delay, callback) {
-          final timer = _ManualTimer(delay, callback);
-          timers.add(timer);
-          return timer.cancel;
-        },
+        timerFactory: _manualTimers(timers),
       );
       for (final key in ['article-a:1', 'article-a:2', 'article-b:1']) {
         scheduler.schedule(key, onReady: () {}, onExhausted: () {});
@@ -93,6 +81,13 @@ void main() {
     });
   });
 }
+
+RetryTimerFactory _manualTimers(List<_ManualTimer> timers) =>
+    (delay, callback) {
+      final timer = _ManualTimer(delay, callback);
+      timers.add(timer);
+      return timer.cancel;
+    };
 
 class _ManualTimer {
   _ManualTimer(this.delay, this._callback);

@@ -68,7 +68,7 @@
   <rect x="20" y="30" width="420" height="110" rx="12" class="dg-node"/>
   <text x="230" y="56" class="dg-label">setting（普通配置 · 保留）</text>
   <text x="230" y="76" class="dg-sub">Prompt / DeepSeek Key / 模型参数 / 外观 / 布局 / feed 偏好</text>
-  <text x="230" y="96" class="dg-sub">readability_fetched_* 与 inbox_detail_fetched_* 除外（瞬态标记随账号删除）</text>
+  <text x="230" y="96" class="dg-sub">全文抓取状态与 Inbox 详情标记随账号清理</text>
 
   <rect x="480" y="30" width="400" height="110" rx="12" class="dg-node dg-warn"/>
   <text x="680" y="56" class="dg-label">账号级数据 · 清理重建</text>
@@ -110,8 +110,8 @@ Hive box 在 `lib/utils/storage.dart` 中初始化。
 重要 box：
 
 - `setting`：凭据和用户设置。
-- `articleDb`：本地文章库。
-- `localCache`：通用本地缓存。
+- `articleDb` 是时间线的本地数据源。刷新后不再向 `localCache` 重复写入最多 300 篇文章的时间线快照，也不专门迁移或删除旧快照。
+- `ContentCacheService` 在 `localCache` 保留订阅目录和订阅源详情。目录可读旧值，另按 30 分钟判断新鲜度。详情按范围保存最多 200 篇去重文章，读取时不检查时效，也不再写入详情时间戳。
 - `readStatus`：本地已读覆盖状态。
 - `translations`：翻译记录。
 - `summaries`：摘要记录。
@@ -129,18 +129,18 @@ Hive box 在 `lib/utils/storage.dart` 中初始化。
 ## 账号数据生命周期
 
 - `setting` 中的 Prompt、DeepSeek Key、模型参数、外观、布局、滚动参数和 feed 偏好属于普通配置，退出或切换 Folo 账号时保留。
-- `localCache`、`readStatus`、`articleDb`、`translations`、`summaries`、`readHistory` 属于当前 Folo 账号；Session Token 变化或本地退出时由 `AccountDataService.clearForAccountChange()` 统一清空。
-- `setting` 中 `readability_fetched_<entryId>` 和 `inbox_detail_fetched_<entryId>` 虽然位于设置 box，实际是文章级瞬态标记，账号变化时必须删除。`feed_auto_*` 和 `feed_silent_*` 是用户偏好，继续保留。
+- 账号切换和退出由 `AccountService.applyAccountChange()` 串行处理。Token 变化时先清理旧账号的媒体缓存、事件账本、文章、已读状态、翻译、摘要、阅读历史和关系数据，清理成功后才写入新凭据。清理失败时不会启用新账号。写入新凭据或资料失败时会尝试恢复原 Token 与资料，已清除的本地内容无法借此恢复。
+- `setting` 中的 `readability_fetched_*`、`readability_fetch_state_*` 和 `inbox_detail_fetched_*` 随账号清理。订阅源偏好 `feed_auto_*` 和 `feed_silent_*` 保留。
 - 清理前由 `AccountSessionGuard.beginAccountChange()` 进入隔离期，并停止过滤、正文抓取、翻译、摘要和图片预取队列。Folo Dio interceptor 在隔离期拒绝新请求，也会拒绝旧 revision 的迟到响应；翻译、摘要、过滤、正文抓取和图片下载还各自在落盘前复核 revision/generation。凭据写入后由 `finishAccountChange()` 再推进一次 revision，覆盖清理窗口内启动的任务。
 - `ReadSyncService` 的旧待同步已读任务和 `SubscriptionCatalogService` 的旧目录同步也必须捕获 revision；账号变化后不得继续重试、补写时间戳、删除新账号队列项或把旧订阅缓存重新写回。
-- 图片缓存切换时清空 `DefaultCacheManager`，运行中的旧下载完成后必须依据 generation 删除其结果，不能登记失败、重试或重新写入旧文章索引。
-- 清理后必须重置 `LocalArticleDbService` 内存缓存、订阅目录、正文规范化缓存、长度估算缓存、AI 运行时记录和 Undo/Redo，并发出全量文章状态通知。
+- 账号变化时重置 `ImageNetworkCache.instance` 和预取队列。旧下载完成后按代次丢弃结果，不登记失败、不安排重试，也不写入新账号的图片索引。
+- 即使部分存储清理失败，`finally` 仍重置本地文章库、订阅目录、正文与长度缓存、AI 运行状态和撤销历史，并发出全量文章状态通知。
 - 用户接受重建只恢复服务器仍提供的订阅、未读文章和已同步已读状态；本机阅读时间、超出同步窗口的已读旧文、摘要/翻译、审核结果、正文/图片缓存及 Undo/Redo 不保证恢复。
 
 ## macOS 正文图片缓存
 
 - `ArticleImageCacheService` 负责 macOS 与 Android 正文图片的文章级缓存键、预取调度和已读后清理。两端正常阅读、后台预取和图片查看器共用同一套文章级键；历史 `v2_<url>` 文件不自动迁移或清理。
-- macOS 正文缓存键包含 `entryId + imageUrl`。同一 URL 出现在不同文章时允许重复缓存，以换取按文章可靠清理；底层仍共用一个 `DefaultCacheManager`，不要为每篇文章创建独立 manager/数据库。
+- macOS 正文缓存键包含 `entryId + imageUrl`。同一 URL 出现在不同文章时允许重复缓存，以换取按文章可靠清理；底层仍共用一个 `ImageNetworkCache.instance`，不要为每篇文章创建独立 manager/数据库。
 - `CachedNetworkImage` 使用 `maxWidthDiskCache` 时会额外生成 `resized_w<width>_<baseKey>`。正文、fallback HTML 和图片查看器必须调用 `registerImage()`，把原图键和实际尺寸变体键都登记到 `localCache` 的 `articleImageKeys:<entryId>` 索引。只删除原图会遗留缩放文件。
 - macOS 参数：总图片任务并发上限 `16`；当前打开文章前 `4` 张拥有队列优先级；后台从全部本地未读文章中按时间线顺序取每篇前 `8` 张静态图片。
 - Android 参数：总图片任务并发上限 `4`；当前打开文章前 `2` 张拥有队列优先级；刷新时只取时间线前 `50` 篇本地未读文章、每篇前 `4` 张静态图片。恢复未读属于明确用户操作，该文章可单独重新入队，不受批量范围限制。当前不区分 Wi-Fi 与移动网络。
@@ -152,9 +152,9 @@ Hive box 在 `lib/utils/storage.dart` 中初始化。
 
 ## 普通视频缓存
 
-- `ArticleVideoCacheService` 使用独立的 `fourier_video_cache_v1` `CacheManager`，不复用正文图片的 `DefaultCacheManager`。普通视频只在用户主动点击播放、网络播放器初始化成功后才后台完整下载；不在时间线加载阶段批量预取或探测，也不缓存 YouTube/Bilibili HTML embed 页面。
-- 缓存键为 `article-video-v1:<articleId>:<sha256(stableMediaIdentity)>`。稳定身份包含媒体 host/path 和排序后的稳定查询参数，排除 `Expires`、`Signature`、`dis_t`、`token`、`session` 等已知短期授权参数；因此微博签名轮换或腾讯 `dis_t` 轮换可以复用已经完成的本地文件，同时不同文章和不同媒体仍隔离。
-- `getCachedFile()` 会检查文件存在且非空，即使 CacheManager 元数据已过期也允许使用文件；这与“远端签名有效期”和“本地媒体保留期”分离的设计有关。若本地文件初始化失败，播放器会删除该键后再走网络路径，避免坏文件永久遮蔽新地址。
+- `ArticleVideoCacheService` 使用独立的 `fourier_video_cache_v1` `CacheManager`，不复用正文图片的 `ImageNetworkCache.instance`。普通视频只在用户主动点击播放、网络播放器初始化成功后才后台完整下载；不在时间线加载阶段批量预取或探测，也不缓存 YouTube/Bilibili HTML embed 页面。
+- 缓存键为 `article-video-v1:<articleId.length>:<articleId>:<sha256(stableMediaIdentity)>`。媒体身份由主机、路径和稳定查询参数组成，忽略短期签名。参数名排序，重复值保留原顺序，键和值分别编码，避免把值内的 `&` 或 `=` 误作分隔符。
+- `getCachedFile()` 同时核对缓存原始 URL 的媒体身份、文件是否存在且非空和账号代次。签名轮换可复用内容，身份不符的旧文件不命中。元数据过期仍可读，若本地播放初始化失败则删除该键并尝试网络播放。
 - 默认保留期为 30 天未使用，容量上限为 macOS 64 个、Android 24 个，由 CacheManager 按最近使用清理。后台下载是机会性的：失败不影响当前播放，也不产生无限重试；应用退出或进程中断只会留下未完成/不可用对象，下一次播放会重新处理。
 - 账号切换前的 `AccountDataService.clearForAccountChange()` 与图片缓存并行清空视频缓存；视频后台下载用 generation 检查，切换账号期间完成的旧任务会删除结果。普通设置、文章数据库和远端订阅均不因视频缓存策略发生迁移或修改。
 

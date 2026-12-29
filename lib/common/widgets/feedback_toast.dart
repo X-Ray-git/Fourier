@@ -43,7 +43,6 @@ abstract final class AppFeedback {
       consumeEvent: false,
       onDismiss: () =>
           UiDiagnosticService.feedbackPhase(requestId, 'dismissCallback'),
-      // 增加顺畅的位移与淡入淡出（Slide & Fade）组合动画
       animationBuilder: (controller, child, animationParam) {
         return SlideTransition(
           position:
@@ -95,7 +94,6 @@ class _FeedbackToast extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    // 分配各状态的专属色彩与圆润图标
     final (Color accent, IconData icon) = switch (tone) {
       FeedbackTone.info => (cs.primary, Icons.info_rounded),
       FeedbackTone.success => (

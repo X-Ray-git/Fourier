@@ -47,31 +47,20 @@ class ColorParser {
       return null;
     }
 
-    if (colorStr.startsWith('rgba')) {
-      final match = RegExp(
-        r'rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)',
-      ).firstMatch(colorStr);
-      if (match != null) {
-        final r = int.tryParse(match.group(1) ?? '0') ?? 0;
-        final g = int.tryParse(match.group(2) ?? '0') ?? 0;
-        final b = int.tryParse(match.group(3) ?? '0') ?? 0;
-        final aText = match.group(4);
-        final a = aText != null ? (double.tryParse(aText) ?? 1.0) : 1.0;
-        return Color.fromRGBO(r, g, b, a);
-      }
-    } else if (colorStr.startsWith('rgb')) {
-      final match = RegExp(
-        r'rgb\((\d+),\s*(\d+),\s*(\d+)\)',
-      ).firstMatch(colorStr);
-      if (match != null) {
-        final r = int.tryParse(match.group(1) ?? '0') ?? 0;
-        final g = int.tryParse(match.group(2) ?? '0') ?? 0;
-        final b = int.tryParse(match.group(3) ?? '0') ?? 0;
-        return Color.fromRGBO(r, g, b, 1.0);
-      }
-    }
-
-    return null;
+    if (!colorStr.startsWith('rgb')) return null;
+    final rgba = colorStr.startsWith('rgba');
+    final pattern = rgba
+        ? r'rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)'
+        : r'rgb\((\d+),\s*(\d+),\s*(\d+)\)';
+    final match = RegExp(pattern).firstMatch(colorStr);
+    if (match == null) return null;
+    final alpha = rgba ? double.tryParse(match[4] ?? '') : null;
+    return Color.fromRGBO(
+      int.tryParse(match[1]!) ?? 0,
+      int.tryParse(match[2]!) ?? 0,
+      int.tryParse(match[3]!) ?? 0,
+      alpha ?? 1.0,
+    );
   }
 
   /// 将 Flutter [Color] 转换为 CSS rgba 字符串。

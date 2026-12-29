@@ -1,12 +1,11 @@
-import Cocoa
-import FlutterMacOS
 import XCTest
 
 class RunnerTests: XCTestCase {
-
-  func testExample() {
-    // If you add code to the Runner application, consider adding tests here.
-    // See https://developer.apple.com/documentation/xctest for more information about using XCTest.
+  func testHostKeepsUpdatesManualAndUsesTheReleaseFeed() throws {
+    let info = try XCTUnwrap(Bundle.main.infoDictionary)
+    XCTAssertEqual(info["SUEnableAutomaticChecks"] as? Bool, false)
+    XCTAssertEqual(info["SUAllowsAutomaticUpdates"] as? Bool, false)
+    XCTAssertEqual(info["SUFeedURL"] as? String,
+                   "https://github.com/X-Ray-git/Fourier/releases/latest/download/appcast.xml")
   }
-
 }

@@ -7,8 +7,7 @@ import 'package:fourier/services/auto_filter_worker.dart';
 import 'package:fourier/services/auto_readability_worker.dart';
 import 'package:fourier/services/auto_summary_worker.dart';
 import 'package:fourier/services/auto_translation_worker.dart';
-import 'package:fourier/services/feed_readability_settings_service.dart';
-import 'package:fourier/services/feed_translation_settings_service.dart';
+import 'package:fourier/services/feed_automation.dart';
 import 'package:fourier/services/local_article_db_service.dart';
 import 'package:fourier/utils/storage.dart';
 
@@ -31,8 +30,8 @@ final String _longHtml = '<div><p>${'很长的有效正文内容。' * 40}</p></
 void main() {
   setUp(() async {
     await HiveTestHelper.setUp();
-    await FeedReadabilitySettingsService.setAutoReadability('feed-1', true);
-    await FeedTranslationSettingsService.setAutoTranslate('feed-1', true);
+    await FeedAutomation.readability.setEnabled('feed-1', true);
+    await FeedAutomation.translation.setEnabled('feed-1', true);
     // 默认拦截下游 AI 真实调用，避免测试触发真实网络请求。
     AutoTranslationWorker.debugRunOverride = (article) async {};
     AutoSummaryWorker.debugRunOverride = (article) async {};

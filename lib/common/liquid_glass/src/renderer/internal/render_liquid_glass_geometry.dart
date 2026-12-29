@@ -1,8 +1,10 @@
 import 'dart:ui';
+
 import 'package:equatable/equatable.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_shaders/flutter_shaders.dart';
 import 'package:meta/meta.dart';
+
 import '../liquid_glass_renderer.dart';
 import 'snap_rect_to_pixels.dart';
 import '../liquid_glass.dart';
@@ -38,12 +40,11 @@ abstract class RenderLiquidGlassGeometry extends RenderProxyBox {
   /// Creates a new [RenderLiquidGlassGeometry] with the given
   /// [geometryShader].
   RenderLiquidGlassGeometry({
-    required GeometryRenderLink renderLink,
+    required GeometryRenderLink this._renderLink,
     required this.geometryShader,
     required LiquidGlassSettings settings,
     required double devicePixelRatio,
-  }) : _renderLink = renderLink,
-       _settings = settings,
+  }) : _settings = settings,
        _devicePixelRatio = devicePixelRatio {
     updateShaderWithSettings(settings, devicePixelRatio);
   }
@@ -282,7 +283,6 @@ sealed class GeometryCache {
   ///
   /// If this is already rendered, it will return itself.
   RenderedGeometryCache render();
-  Future<RenderedGeometryCache> renderAsync();
   void dispose();
 }
 
@@ -300,36 +300,6 @@ class UnrenderedGeometryCache extends GeometryCache {
 
   /// The matte image representing the geometry.
   final Picture matte;
-  @override
-  Future<RenderedGeometryCache> renderAsync() async {
-    final width = matteBounds.width.ceil();
-    final height = matteBounds.height.ceil();
-    // Guard: zero/negative dimensions can corrupt Mali GPU driver state during
-    // rapid layout changes (jelly animations, modal expansion). Return a
-    // minimal 1×1 cache rather than handing the GPU an invalid texture request.
-    if (width < 1 || height < 1) {
-      final recorder = PictureRecorder();
-      Canvas(recorder);
-      final fallback = recorder.endRecording();
-      final image = fallback.toImageSync(1, 1);
-      fallback.dispose();
-      return RenderedGeometryCache(
-        matte: image,
-        matteBounds: const Rect.fromLTWH(0, 0, 1, 1),
-        bounds: bounds,
-        shapes: shapes,
-        path: path,
-      );
-    }
-    final image = await matte.toImage(width, height);
-    return RenderedGeometryCache(
-      matte: image,
-      matteBounds: matteBounds,
-      bounds: bounds,
-      shapes: shapes,
-      path: path,
-    );
-  }
 
   @override
   RenderedGeometryCache render() {
@@ -405,8 +375,6 @@ class RenderedGeometryCache extends GeometryCache {
   final Image matte;
   @override
   RenderedGeometryCache render() => this;
-  @override
-  Future<RenderedGeometryCache> renderAsync() => Future.value(this);
 
   /// Disposes of the resources used by the geometry.
   @override

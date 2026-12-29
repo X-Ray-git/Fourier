@@ -47,7 +47,6 @@ abstract final class ReadSyncService {
     if (raw is! List) return <PendingReadSyncItem>[];
 
     return raw
-        .whereType<Object?>()
         .map((e) {
           if (e is Map) {
             return PendingReadSyncItem.fromJson(Map<dynamic, dynamic>.from(e));

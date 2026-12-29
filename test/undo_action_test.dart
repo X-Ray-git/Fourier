@@ -1,7 +1,15 @@
+import 'dart:async';
+
 import 'package:fourier/models/article.dart';
+import 'package:fourier/pages/article/article_page.dart';
+import 'package:fourier/services/account_session_guard.dart';
 import 'package:fourier/services/bounded_history.dart';
 import 'package:fourier/services/undo_service.dart';
+import 'package:fourier/utils/storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:get/get.dart';
+
+import 'support/hive_test_helper.dart';
 
 void main() {
   ArticleModel article(String id) => ArticleModel(
@@ -13,6 +21,122 @@ void main() {
   );
 
   tearDown(UndoService.clear);
+
+  test(
+    'switching accounts suppresses history commands and local article changes',
+    () async {
+      final original = article('old');
+      UndoService.recordFilterAction(original, UndoActionType.filterKeep);
+      final before = UndoService.nextUndoAction;
+      AccountSessionGuard.beginAccountChange();
+      try {
+        expect(await UndoService.undoLastAction(), isNull);
+        expect(await UndoService.redoLastAction(), isNull);
+        UndoService.applyFilterReject(original);
+        UndoService.applyMisclassify(original, reject: true);
+        UndoService.applyReadLocally(original);
+        UndoService.recordBatchRead([original]);
+        expect(UndoService.nextUndoAction, same(before));
+        expect(UndoService.canRedo, isFalse);
+      } finally {
+        AccountSessionGuard.finishAccountChange();
+      }
+    },
+  );
+
+  test('queued undo and redo cannot consume the next account’s history', () async {
+    final started = Completer<void>();
+    final release = Completer<bool>();
+    UndoService.recordCustom(
+      actionName: 'old',
+      description: 'old',
+      undo: () {
+        started.complete();
+        return release.future;
+      },
+      redo: () async => true,
+    );
+    final running = UndoService.undoLastAction();
+    await started.future;
+    final queuedUndo = UndoService.undoLastAction();
+    final queuedRedo = UndoService.redoLastAction();
+
+    AccountSessionGuard.beginAccountChange();
+    UndoService.clear();
+    AccountSessionGuard.finishAccountChange();
+    final freshStarted = Completer<void>();
+    final freshRelease = Completer<bool>();
+    final unexpected = <String>[];
+    UndoService.recordCustom(
+      actionName: 'fresh undo',
+      description: 'fresh undo',
+      undo: () async {
+        unexpected.add('undo');
+        return true;
+      },
+      redo: () async => true,
+    );
+    UndoService.recordCustom(
+      actionName: 'fresh redo',
+      description: 'fresh redo',
+      undo: () {
+        freshStarted.complete();
+        return freshRelease.future;
+      },
+      redo: () async {
+        unexpected.add('redo');
+        return true;
+      },
+    );
+
+    final fresh = UndoService.undoLastAction();
+    try {
+      // The new account must be usable even while the old callback is blocked.
+      await freshStarted.future.timeout(const Duration(seconds: 2));
+      final revision = UndoService.historyRevision.value;
+      release.complete(true);
+      await Future.wait([running, queuedUndo, queuedRedo]);
+      expect(unexpected, isEmpty);
+      expect(UndoService.nextUndoAction?.actionName, 'fresh undo');
+      expect(UndoService.nextRedoAction?.actionName, 'fresh redo');
+      expect(UndoService.historyRevision.value, revision);
+    } finally {
+      AccountSessionGuard.invalidate();
+      if (!release.isCompleted) release.complete(true);
+      freshRelease.complete(false);
+      await fresh;
+    }
+  });
+
+  test('late detail failure cannot restore the old filter snapshot', () async {
+    await HiveTestHelper.setUp();
+    Get.testMode = true;
+    addTearDown(() async {
+      Get.reset();
+      await HiveTestHelper.tearDown();
+    });
+    final original = article('same-id');
+    final controller = _BlockedUnreadController(original);
+    Get.put<ArticleController>(controller, tag: original.entryId);
+    UndoService.recordMisclassifyAction(original, reject: true);
+    final undo = UndoService.undoLastAction();
+    await controller.started.future;
+    AccountSessionGuard.beginAccountChange();
+    try {
+      UndoService.clear();
+      await GStorage.articleDb.clear();
+      await GStorage.readStatus.clear();
+    } finally {
+      AccountSessionGuard.finishAccountChange();
+    }
+    final fresh = original.copyWith(title: 'new account');
+    await GStorage.articleDb.put(fresh.entryId, fresh.toJson());
+    controller.release.complete();
+    expect(await undo, isNull);
+    expect(GStorage.articleDb.get(fresh.entryId), fresh.toJson());
+    expect(GStorage.readStatus.get(fresh.entryId), isNull);
+    expect(UndoService.canUndo, isFalse);
+  });
 
   test('a batch read occupies one global undo entry', () {
     UndoService.recordBatchRead([article('1'), article('2')]);
@@ -193,4 +317,22 @@ void main() {
     expect(spammed.filterReviewed, isTrue);
     expect(spammed.userAction, ArticleModel.userActionMisclassifySpam);
   });
+}
+
+class _BlockedUnreadController extends ArticleController {
+  _BlockedUnreadController(super.article);
+  final started = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  // ignore: must_call_super
+  void onInit() {
+    isRead.value = true;
+  }
+
+  @override
+  Future<void> markAsUnread() {
+    started.complete();
+    return release.future;
+  }
 }

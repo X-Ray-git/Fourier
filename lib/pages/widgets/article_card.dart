@@ -25,11 +25,9 @@ import 'article_actions_menu.dart';
 import '../article/widgets/stable_selectable_html.dart';
 
 /// 文章卡片组件
-class ArticleCard extends StatefulWidget {
+class ArticleCard extends StatelessWidget {
   final ArticleModel article;
   final VoidCallback? onTap;
-  final VoidCallback? onTranslate;
-  final bool showFeedTitle;
   final bool showSummary;
   final bool isSelected;
   final bool stableTitleWeight;
@@ -39,91 +37,11 @@ class ArticleCard extends StatefulWidget {
     super.key,
     required this.article,
     this.onTap,
-    this.onTranslate,
-    this.showFeedTitle = true,
     this.showSummary = false,
     this.isSelected = false,
     this.stableTitleWeight = false,
     this.outerPadding,
   });
-
-  @override
-  State<ArticleCard> createState() => _ArticleCardState();
-}
-
-class _ArticleCardState extends State<ArticleCard> {
-  late bool _isTranslated;
-
-  @override
-  void initState() {
-    super.initState();
-    _isTranslated = TranslationService.hasTranslation(widget.article.entryId);
-  }
-
-  void _onTranslateSuccess() {
-    if (mounted) {
-      setState(() => _isTranslated = true);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return _ArticleCardContent(
-      article: widget.article,
-      onTap: widget.onTap,
-      onTranslate: widget.onTranslate,
-      showFeedTitle: widget.showFeedTitle,
-      showSummary: widget.showSummary,
-      isTranslated: _isTranslated,
-      isSelected: widget.isSelected,
-      stableTitleWeight: widget.stableTitleWeight,
-      outerPadding: widget.outerPadding,
-      onTranslateSuccess: _onTranslateSuccess,
-    );
-  }
-}
-
-class _ArticleCardContent extends StatefulWidget {
-  final ArticleModel article;
-  final VoidCallback? onTap;
-  final VoidCallback? onTranslate;
-  final bool showFeedTitle;
-  final bool showSummary;
-  final bool isTranslated;
-  final bool isSelected;
-  final bool stableTitleWeight;
-  final EdgeInsetsGeometry? outerPadding;
-  final VoidCallback? onTranslateSuccess;
-
-  const _ArticleCardContent({
-    required this.article,
-    this.onTap,
-    this.onTranslate,
-    required this.showFeedTitle,
-    required this.showSummary,
-    required this.isTranslated,
-    required this.isSelected,
-    required this.stableTitleWeight,
-    this.outerPadding,
-    this.onTranslateSuccess,
-  });
-
-  @override
-  State<_ArticleCardContent> createState() => _ArticleCardContentState();
-}
-
-class _ArticleCardContentState extends State<_ArticleCardContent> {
-  ArticleModel get article => widget.article;
-  VoidCallback? get onTap => widget.onTap;
-  VoidCallback? get onTranslate => widget.onTranslate;
-  bool get showFeedTitle => widget.showFeedTitle;
-  bool get showSummary => widget.showSummary;
-  bool get isTranslated => widget.isTranslated;
-  bool get isSelected => widget.isSelected;
-  bool get stableTitleWeight => widget.stableTitleWeight;
-  EdgeInsetsGeometry get outerPadding =>
-      widget.outerPadding ?? ArticleCardChrome.outerPadding;
-  VoidCallback? get onTranslateSuccess => widget.onTranslateSuccess;
 
   @override
   Widget build(BuildContext context) {
@@ -134,7 +52,6 @@ class _ArticleCardContentState extends State<_ArticleCardContent> {
 
     return Obx(() {
       TranslationService.versionFor(article.entryId).value;
-      SummaryService.versionFor(article.entryId).value;
       final record = TranslationService.recordOf(article.entryId);
       final isPending = record?.isPending ?? false;
       final isTranslated =
@@ -144,7 +61,7 @@ class _ArticleCardContentState extends State<_ArticleCardContent> {
 
       return RepaintBoundary(
         child: Padding(
-          padding: outerPadding,
+          padding: outerPadding ?? ArticleCardChrome.outerPadding,
           child: CardPressEffect(
             onTap: onTap,
             onLongPress: Platform.isMacOS
@@ -152,7 +69,6 @@ class _ArticleCardContentState extends State<_ArticleCardContent> {
                 : () => ArticleActionsMenu.showBottomSheet(
                     context,
                     article: article,
-                    onTranslateSuccess: onTranslateSuccess,
                   ),
             onSecondaryTapDown: Platform.isMacOS
                 ? (details) {
@@ -160,12 +76,9 @@ class _ArticleCardContentState extends State<_ArticleCardContent> {
                       context,
                       position: details.globalPosition,
                       article: article,
-                      onTranslateSuccess: onTranslateSuccess,
                     );
                   }
                 : null,
-            enableHover: true,
-            enablePress: true,
             borderRadius: BorderRadius.circular(ArticleCardChrome.radius),
             child: Card(
               margin: EdgeInsets.zero,
@@ -361,7 +274,10 @@ class _ArticleCardContentState extends State<_ArticleCardContent> {
                       ),
                     ],
                     if (showSummary)
-                      _buildSummaryBlock(colorScheme, article.entryId),
+                      Obx(() {
+                        SummaryService.versionFor(article.entryId).value;
+                        return _buildSummaryBlock(colorScheme, article.entryId);
+                      }),
                     const SizedBox(height: 12),
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.center,
@@ -421,31 +337,29 @@ class _ArticleCardContentState extends State<_ArticleCardContent> {
                         ),
                       ],
                     ),
-                    if (showFeedTitle) ...[
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          _FeedIcon(imageUrl: article.feedImage, size: 14),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              article.feedTitle,
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w500,
-                                color: colorScheme.onSurfaceVariant.withValues(
-                                  alpha: 0.8,
-                                ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        _FeedIcon(imageUrl: article.feedImage, size: 14),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            article.feedTitle,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
+                              color: colorScheme.onSurfaceVariant.withValues(
+                                alpha: 0.8,
                               ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
                             ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
-                          const SizedBox(width: 12),
-                          ArticleLengthLabel(article: article),
-                        ],
-                      ),
-                    ],
+                        ),
+                        const SizedBox(width: 12),
+                        ArticleLengthLabel(article: article),
+                      ],
+                    ),
                   ],
                 ),
               ),
@@ -502,7 +416,7 @@ class _ArticleCardContentState extends State<_ArticleCardContent> {
                         displayContent,
                       ),
                       renderConfigurationKey: Object.hash(
-                        Theme.of(context).brightness,
+                        cs.brightness,
                         cs.primary,
                         textColor,
                       ),
@@ -577,21 +491,13 @@ class _FeedIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    if (imageUrl == null || imageUrl!.isEmpty) {
-      return Icon(
-        Icons.rss_feed,
-        size: size,
-        color: cs.onSurfaceVariant.withValues(alpha: 0.6),
-      );
-    }
+    final fallback = Icon(
+      Icons.rss_feed,
+      size: size,
+      color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+    );
     final proxyUrl = ArticleImageService.toProxiedUrl(imageUrl);
-    if (proxyUrl == null) {
-      return Icon(
-        Icons.rss_feed,
-        size: size,
-        color: cs.onSurfaceVariant.withValues(alpha: 0.6),
-      );
-    }
+    if (proxyUrl == null) return fallback;
     final dpr = MediaQuery.of(context).devicePixelRatio;
     final cacheWidth = (size * dpr).round();
 
@@ -607,11 +513,7 @@ class _FeedIcon extends StatelessWidget {
         maxWidthDiskCache: cacheWidth * 2,
         maxHeightDiskCache: cacheWidth * 2,
         fit: BoxFit.cover,
-        errorWidget: (context, url, error) => Icon(
-          Icons.rss_feed,
-          size: size,
-          color: cs.onSurfaceVariant.withValues(alpha: 0.6),
-        ),
+        errorWidget: (context, url, error) => fallback,
       ),
     );
   }

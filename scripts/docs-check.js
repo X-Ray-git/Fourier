@@ -12,15 +12,14 @@
  *  5. 敏感信息扫描：私有路径、Token、API Key、账号标识
  *  6. 历史页必须带“历史资料”横幅
  *  7. 导航清单（nav.js）中的每个页面必须存在
- *  8. 搜索索引新鲜度（manifest 与页面内容哈希一致）
+ *  8. 搜索索引新鲜度与每页的搜索目标（含仓库首页）
  */
 'use strict';
 
 const fs = require('fs');
 const path = require('path');
 
-const ROOT = path.resolve(__dirname, '..');
-const WIKI = path.join(ROOT, 'docs', 'agent_handoff');
+const { ROOT, WIKI, HOME, wikiPages } = require('./docs-files');
 
 const markdownit = require(path.join(WIKI, 'assets', 'vendor', 'markdown-it.min.js'));
 const markdownItAnchor = require(path.join(WIKI, 'assets', 'vendor', 'markdown-it-anchor.umd.js'));
@@ -30,22 +29,9 @@ const md = markdownit({ html: true });
 md.use(markdownItAnchor, { slugify: WikiCommon.slugify });
 
 let errors = 0;
-let warnings = 0;
 
 function err(msg) { errors++; console.error('ERROR  ', msg); }
-function warn(msg) { warnings++; console.error('WARN   ', msg); }
 function ok(msg) { console.log('ok     ', msg); }
-
-function collectHtml(dir, acc) {
-  if (!fs.existsSync(dir)) return acc;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === 'assets') continue;
-    const p = path.join(dir, entry.name);
-    if (entry.isDirectory()) collectHtml(p, acc);
-    else if (/\.html$/i.test(entry.name)) acc.push(p);
-  }
-  return acc;
-}
 
 const SENSITIVE = [
   { re: /\/Users\/[^/\s]+/g, name: '本机私有路径' },
@@ -77,20 +63,34 @@ function collectIds(rendered) {
   return ids;
 }
 
-function resolveTarget(relDir, href) {
-  if (/^(https?:|mailto:|tel:)/.test(href) || href.startsWith('#')) return null;
-  const fragI = href.indexOf('#');
-  const target = fragI === -1 ? href : href.slice(0, fragI);
-  const frag = fragI === -1 ? '' : href.slice(fragI + 1);
-  const resolved = WikiCommon.normalizeRel((relDir ? relDir + '/' : '') + target);
-  return { resolved, frag };
+function checkSearchLinks(src, pages) {
+  // 只解析生成器输出的 JSON，不执行索引脚本。
+  const match = src.match(/window\.WIKI_SEARCH_INDEX = (\[[\s\S]*\]);\s*$/);
+  let entries;
+  try { entries = match && JSON.parse(match[1]); }
+  catch { return err('搜索索引 JSON 无效'); }
+  const targets = [...pages.keys()];
+  if (!entries || entries.length !== targets.length || !pages.has(HOME)) {
+    return err('搜索索引缺少页面或首页');
+  }
+  for (const [abs, { html }] of pages) {
+    const wikiBase = html.match(/<meta name="wiki-base" content="([^"]+)">/);
+    const repoRoot = html.match(/<meta name="repo-root" content="([^"]+)">/);
+    const rel = path.relative(ROOT, abs);
+    if (!wikiBase || !repoRoot) return err(`页面缺少相对路径元数据: ${rel}`);
+    for (const [i, entry] of entries.entries()) {
+      if (!entry || !entry.path) return err(`搜索索引第 ${i + 1} 项缺少路径`);
+      const href = WikiCommon.pageHref(entry, wikiBase[1], repoRoot[1]);
+      if (path.resolve(path.dirname(abs), href) !== targets[i]) {
+        return err(`搜索目标错误: ${rel} → ${href}，应指向 ${path.relative(ROOT, targets[i])}`);
+      }
+    }
+  }
+  ok(`搜索目标 ${entries.length * pages.size} 个`);
 }
 
 function main() {
-  const files = collectHtml(WIKI, []);
-  files.sort();
-  const rootIndex = path.join(ROOT, 'index.html');
-  if (fs.existsSync(rootIndex)) files.push(rootIndex);
+  const files = wikiPages();
 
   const pages = new Map(); // abs -> info
   for (const abs of files) {
@@ -144,8 +144,11 @@ function main() {
   function resolveAbs(fromAbs, href) {
     const fragI = href.indexOf('#');
     const target = fragI === -1 ? href : href.slice(0, fragI);
-    const frag = fragI === -1 ? '' : href.slice(fragI + 1);
-    return { abs: path.resolve(path.dirname(fromAbs), target), frag };
+    // markdown-it 会对链接片段做百分号编码，目标标题的 id 则保留原文。
+    let frag = fragI === -1 ? '' : href.slice(fragI + 1);
+    try { frag = decodeURIComponent(frag); }
+    catch { /* 原生 HTML 可能使用字面量 %，按原值匹配。 */ }
+    return { abs: target ? path.resolve(path.dirname(fromAbs), target) : fromAbs, frag };
   }
 
   const inWiki = (abs) => {
@@ -161,11 +164,11 @@ function main() {
     while ((m = linkRe.exec(info.rendered))) {
       const href = m[1];
       if (/^(https?:|mailto:|tel:)/.test(href)) continue;
+      const { abs: absTarget, frag } = resolveAbs(abs, href);
       if (href.startsWith('#')) {
-        if (!ids.has(href.slice(1))) err(`同页锚点缺失: ${rel} → ${href}`);
+        if (!ids.has(frag)) err(`同页锚点缺失: ${rel} → ${href}`);
         continue;
       }
-      const { abs: absTarget, frag } = resolveAbs(abs, href);
       if (!fs.existsSync(absTarget)) {
         err(`链接目标不存在: ${rel} → ${href}`);
         continue;
@@ -238,21 +241,22 @@ function main() {
     const manifestM = idxSrc.match(/WIKI_SEARCH_MANIFEST = "([0-9a-f]+)"/);
     const crypto = require('crypto');
     const digest = crypto.createHash('sha256');
-    for (const [abs] of pages) digest.update(fs.readFileSync(abs, 'utf8'));
+    for (const info of pages.values()) digest.update(info.html);
     const expect = digest.digest('hex').slice(0, 16);
     if (!manifestM || manifestM[1] !== expect) {
       err('搜索索引过期，请运行 ./scripts/docs.sh index');
     } else {
       ok('搜索索引最新');
     }
+    checkSearchLinks(idxSrc, pages);
   }
 
   console.log('----');
   if (errors) {
-    console.error(`${errors} errors, ${warnings} warnings`);
+    console.error(`${errors} errors, 0 warnings`);
     process.exit(1);
   }
-  console.log(`通过：${files.length} 页，${warnings} warnings`);
+  console.log(`通过：${files.length} 页，0 warnings`);
 }
 
 main();

@@ -50,8 +50,10 @@ library;
 
 import 'dart:collection';
 import 'dart:ui' as ui;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
+
 import '../types/glass_quality.dart';
 import '../types/glass_quality_change_reason.dart';
 
@@ -90,7 +92,7 @@ enum AdaptivePhase {
 class GlassQualityAdapter {
   /// Creates a [GlassQualityAdapter].
   ///
-  /// [onQualityChanged] is called on the Dart main thread whenever the
+  /// `onQualityChanged` is called on the Dart main thread whenever the
   /// effective quality changes. The callback receives `(from, to)`.
   ///
   /// [initialQuality] overrides both the session cache and Phase 2 — the
@@ -103,15 +105,12 @@ class GlassQualityAdapter {
     required this.maxQuality,
     required this.targetFrameMs,
     required this.allowStepUp,
-    required void Function(GlassQuality from, GlassQuality to) onQualityChanged,
+    required this._onQualityChanged,
     this.initialQuality,
     this.warmupPremiumThresholdMs = 20.0,
     this.warmupStandardThresholdMs = 28.0,
-    void Function(GlassQuality settled, double p75Ms, int frames)?
-    onWarmupComplete,
-  }) : _onQualityChanged = onQualityChanged,
-       _onWarmupComplete = onWarmupComplete,
-       _currentQuality = maxQuality;
+    this._onWarmupComplete,
+  }) : _currentQuality = maxQuality;
   // ── Configuration ──────────────────────────────────────────────────────────
   /// The lowest quality tier the adapter may step down to.
   final GlassQuality minQuality;
@@ -380,7 +379,7 @@ class GlassQualityAdapter {
   /// benchmark re-runs from scratch; the current quality is preserved until the
   /// new benchmark completes, at which point it may change.
   ///
-  /// If the adapter was stopped, this restarts it.
+  /// A stopped adapter stays stopped until [start] is called.
   void reset() {
     _warmupDurations.clear();
     _window.clear();
@@ -390,14 +389,7 @@ class GlassQualityAdapter {
     _lastChangeAt = null;
     _skippedWarmupFrames = 0; // restart the startup-skip window
     _usedCachedQuality = false; // accurate: we are re-running Phase 2
-    if (_running) {
-      // Already running — just reset to warm-up phase without toggling callback.
-      _phase = AdaptivePhase.warmup;
-    } else {
-      // Not running (e.g. tests, or after a static-probe terminal result).
-      // Just reset the phase; start() may be called later by the widget.
-      _phase = AdaptivePhase.warmup;
-    }
+    _phase = AdaptivePhase.warmup;
   }
 
   /// Injects synthetic [FrameTiming] data directly into the phase handlers,

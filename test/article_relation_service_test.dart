@@ -110,49 +110,22 @@ void main() {
     final batchesToFill =
         ArticleRelationService.historyLimit ~/ ArticleRelationService.batchSize;
     for (var batch = 0; batch < batchesToFill; batch++) {
-      for (
-        var offset = 0;
-        offset < ArticleRelationService.batchSize;
-        offset++
-      ) {
-        final index = batch * ArticleRelationService.batchSize + offset;
-        await ArticleRelationService.onSummaryCompleted(
-          _article(index),
-          SummaryRecord(
-            status: SummaryStatus.done,
-            summaryText: '摘要 $index',
-            updatedAt: 1000 + index,
-          ),
-        );
-      }
+      final priorCount = batch * ArticleRelationService.batchSize;
+      await _enqueue(priorCount, ArticleRelationService.batchSize);
 
       final input = await ArticleRelationService.prepareNextBatch(
         flushPartial: false,
       );
       expect(input, isNotNull);
       expect(input!.newNodes.length, ArticleRelationService.batchSize);
-      expect(
-        input.historyNodes.length,
-        batch == 0
-            ? 0
-            : (batch * ArticleRelationService.batchSize).clamp(
-                0,
-                ArticleRelationService.historyLimit,
-              ),
-      );
+      expect(input.historyNodes.length, priorCount);
 
       // 在批次提交前，pending 和 history 都不能被提前推进。
       expect(
         ArticleRelationService.pendingCount,
         ArticleRelationService.batchSize,
       );
-      expect(
-        ArticleRelationService.historyCount,
-        (batch * ArticleRelationService.batchSize).clamp(
-          0,
-          ArticleRelationService.historyLimit,
-        ),
-      );
+      expect(ArticleRelationService.historyCount, priorCount);
       await ArticleRelationService.completeBatch(input, const []);
       expect(ArticleRelationService.pendingCount, 0);
     }
@@ -206,16 +179,7 @@ void main() {
 
   test('尾批只有显式 flushPartial 时才发车', () async {
     await ArticleRelationService.resetForTest(activatedAt: 1);
-    for (var i = 0; i < 7; i++) {
-      await ArticleRelationService.onSummaryCompleted(
-        _article(i),
-        SummaryRecord(
-          status: SummaryStatus.done,
-          summaryText: '摘要 $i',
-          updatedAt: 1000 + i,
-        ),
-      );
-    }
+    await _enqueue(0, 7);
 
     expect(
       await ArticleRelationService.prepareNextBatch(flushPartial: false),
@@ -230,14 +194,7 @@ void main() {
 
   test('批次准备后关闭开关会拒绝迟到结果', () async {
     await ArticleRelationService.resetForTest(activatedAt: 1);
-    await ArticleRelationService.onSummaryCompleted(
-      _article(0),
-      const SummaryRecord(
-        status: SummaryStatus.done,
-        summaryText: '摘要 0',
-        updatedAt: 1000,
-      ),
-    );
+    await _enqueue(0, 1);
     final input = await ArticleRelationService.prepareNextBatch(
       flushPartial: true,
     );
@@ -255,6 +212,40 @@ void main() {
     expect(committed, isFalse);
     expect(ArticleRelationService.groupCount, 0);
     expect(ArticleRelationService.historyCount, 0);
+  });
+
+  test('同篇文章的新摘要会使旧批次整体失效，并保留新版待办', () async {
+    await ArticleRelationService.resetForTest(activatedAt: 1);
+    await _enqueue(0, 2);
+    final stale = (await ArticleRelationService.prepareNextBatch(
+      flushPartial: true,
+    ))!;
+    await ArticleRelationService.onSummaryCompleted(
+      _article(0),
+      const SummaryRecord(
+        status: SummaryStatus.done,
+        summaryText: '新版摘要',
+        updatedAt: 2000,
+      ),
+    );
+    final committed = await ArticleRelationService.completeBatch(stale, [
+      _candidate(['article-0', 'article-1'], topic: '旧版判断。'),
+    ]);
+    expect(committed, isFalse);
+    expect(ArticleRelationService.groupCount, 0);
+    expect(ArticleRelationService.historyCount, 0);
+    expect(ArticleRelationService.pendingArticleIds, [
+      'article-1',
+      'article-0',
+    ]);
+    final next = (await ArticleRelationService.prepareNextBatch(
+      flushPartial: true,
+    ))!;
+    expect(next.newNodes.last.summary, '新版摘要');
+    expect(next.newNodes.last.processedAt, isNull);
+    expect(await ArticleRelationService.completeBatch(next, const []), isTrue);
+    expect(ArticleRelationService.pendingCount, 0);
+    expect(ArticleRelationService.historyCount, 2);
   });
 
   test('统一关系支持稳定 ID 加入并保留概述历史', () async {
@@ -469,17 +460,7 @@ Future<void> _enqueueAndComplete(
   int count, {
   bool flushPartial = false,
 }) async {
-  for (var offset = 0; offset < count; offset++) {
-    final index = start + offset;
-    await ArticleRelationService.onSummaryCompleted(
-      _article(index),
-      SummaryRecord(
-        status: SummaryStatus.done,
-        summaryText: '摘要 $index',
-        updatedAt: 1000 + index,
-      ),
-    );
-  }
+  await _enqueue(start, count);
   final input = await ArticleRelationService.prepareNextBatch(
     flushPartial: flushPartial,
   );

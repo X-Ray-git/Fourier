@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+
 import '../src/renderer/liquid_glass_renderer.dart';
 import 'glass_interaction_settings.dart';
 import 'glass_theme_settings.dart';
@@ -281,9 +282,10 @@ class GlassThemeVariant {
           runtimeType == other.runtimeType &&
           settings == other.settings &&
           quality == other.quality &&
-          glowColors == other.glowColors;
+          glowColors == other.glowColors &&
+          borderRadius == other.borderRadius;
   @override
-  int get hashCode => Object.hash(settings, quality, glowColors);
+  int get hashCode => Object.hash(settings, quality, glowColors, borderRadius);
 }
 
 /// Theme data for liquid glass widgets.

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:get/get.dart';
+import 'package:synchronized/synchronized.dart';
 
 import '../common/constants/constants.dart';
 import '../models/folo_account_profile.dart';
@@ -11,6 +12,7 @@ import 'folo_auth_service.dart';
 
 /// Folo 单活动账号的凭据、显示资料与切换生命周期。
 class AccountService extends GetxController {
+  static final _changes = Lock();
   static AccountService get instance => Get.find<AccountService>();
 
   final isLoggedIn = false.obs;
@@ -23,15 +25,8 @@ class AccountService extends GetxController {
     unawaited(refreshProfileIfMissing());
   }
 
-  void reload({bool notifyAccountChange = false}) {
-    _checkLogin();
-    if (notifyAccountChange) accountRevision.value++;
-  }
-
   void _checkLogin() {
-    final token =
-        GStorage.setting.get(StorageKeys.sessionToken, defaultValue: '')
-            as String;
+    final token = sessionToken ?? '';
     isLoggedIn.value = token.isNotEmpty;
     profile.value = token.isEmpty
         ? null
@@ -48,7 +43,10 @@ class AccountService extends GetxController {
       nextSessionToken: sessionToken,
       nextProfile: profile,
       persist: () async {
-        await GStorage.setting.put(StorageKeys.sessionToken, sessionToken);
+        await GStorage.setting.put(
+          StorageKeys.sessionToken,
+          sessionToken.trim(),
+        );
         await GStorage.setting.delete(StorageKeys.clientId);
         await GStorage.setting.delete(StorageKeys.sessionId);
       },
@@ -71,11 +69,10 @@ class AccountService extends GetxController {
     required String? nextSessionToken,
     FoloAccountProfile? nextProfile,
     required Future<T> Function() persist,
-  }) async {
-    final current = sessionToken?.trim() ?? '';
+  }) => _changes.synchronized(() async {
+    final current = sessionToken ?? '';
     final next = nextSessionToken?.trim() ?? '';
-    final changed = current != next;
-    if (!changed) {
+    if (current == next) {
       final result = await persist();
       await _persistProfile(next.isEmpty ? null : nextProfile);
       _checkLogin();
@@ -83,45 +80,43 @@ class AccountService extends GetxController {
     }
 
     final previousProfile = profile.value;
-    var nextCredentialsPersisted = false;
-    AccountDataService.beginAccountChange();
     try {
-      final result = await persist();
-      await _persistProfile(next.isEmpty ? null : nextProfile);
-      nextCredentialsPersisted = true;
+      AccountDataService.beginAccountChange();
+      // Keep old credentials authoritative until every account store is clear.
       await AccountDataService.clearForAccountChange();
-      return result;
-    } catch (error, stackTrace) {
-      if (!nextCredentialsPersisted) {
+      try {
+        final result = await persist();
+        await _persistProfile(next.isEmpty ? null : nextProfile);
+        return result;
+      } catch (_) {
         if (current.isEmpty) {
           await GStorage.setting.delete(StorageKeys.sessionToken);
         } else {
           await GStorage.setting.put(StorageKeys.sessionToken, current);
         }
         await _persistProfile(previousProfile);
+        rethrow;
       }
-      Error.throwWithStackTrace(error, stackTrace);
     } finally {
-      // Invalidate again so requests started during the cleanup window with
-      // the previous token cannot write into the next account's state.
       AccountSessionGuard.finishAccountChange();
-      // Even a rare cleanup/storage failure may leave a partial reset. Re-read
-      // the persisted token and force account-aware controllers to reload.
       _checkLogin();
       accountRevision.value++;
     }
-  }
+  });
 
   String? get sessionToken =>
-      GStorage.setting.get(StorageKeys.sessionToken) as String?;
+      (GStorage.setting.get(StorageKeys.sessionToken) as String?)?.trim();
 
   Future<void> refreshProfileIfMissing() async {
-    final token = sessionToken?.trim() ?? '';
+    final token = sessionToken ?? '';
+    final revision = AccountSessionGuard.revision;
     if (token.isEmpty || profile.value != null || _refreshingProfile) return;
     _refreshingProfile = true;
     try {
       final candidate = await FoloAuthService.validateSessionToken(token);
-      if ((sessionToken?.trim() ?? '') != token) return;
+      if (!AccountSessionGuard.isCurrent(revision) || sessionToken != token) {
+        return;
+      }
       await _persistProfile(candidate.profile);
       _checkLogin();
     } catch (_) {

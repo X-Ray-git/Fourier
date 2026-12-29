@@ -10,9 +10,8 @@ import '../../common/widgets/macos_window_drag_area.dart';
 import '../../common/widgets/mobile_blur_app_bar.dart';
 import '../../common/widgets/mobile_edge_fade.dart';
 import '../../common/widgets/mobile_viewport_insets.dart';
-import '../../http/init.dart';
 import '../../models/article.dart';
-import '../../router/app_pages.dart';
+import '../widgets/article_navigation.dart';
 import '../../services/local_article_db_service.dart';
 import '../../services/external_link_service.dart';
 import '../../services/mac_article_shortcut_service.dart';
@@ -40,7 +39,7 @@ class _RecentReadPageState extends State<RecentReadPage> {
   // 用于记录 Mac 分栏模式下的双击等状态
   DateTime? _lastArticleTapAt;
   String? _lastArticleTapEntryId;
-  final selectedArticle = Rxn<ArticleModel>();
+  Worker? _navigationWorker;
   final Map<String, GlobalKey> _itemKeys = {};
 
   @override
@@ -48,13 +47,22 @@ class _RecentReadPageState extends State<RecentReadPage> {
     super.initState();
     controller = Get.put(RecentReadController());
     if (Platform.isMacOS) {
+      if (Get.isRegistered<MainController>()) {
+        // Re-read on entry for both keyboard and sidebar navigation. Backfills
+        // and history writes need not publish single-article notifications.
+        _navigationWorker = ever(Get.find<MainController>().currentIndex, (
+          index,
+        ) {
+          if (index == 2) controller.refreshData();
+        });
+      }
       MacArticleShortcutService.instance.register(
         this,
         isActive: () =>
             mounted &&
             _isActiveMacRecentRead &&
             (ModalRoute.of(context)?.isCurrent ?? true),
-        hasSelection: () => selectedArticle.value != null,
+        hasSelection: () => controller.selectedArticle.value != null,
         selectBoundary: (direction) {
           _selectRelativeArticle(direction);
           return controller.articles.isNotEmpty;
@@ -66,6 +74,7 @@ class _RecentReadPageState extends State<RecentReadPage> {
   @override
   void dispose() {
     if (Platform.isMacOS) {
+      _navigationWorker?.dispose();
       MacArticleShortcutService.instance.unregister(this);
     }
     _scrollController.dispose();
@@ -74,7 +83,7 @@ class _RecentReadPageState extends State<RecentReadPage> {
   }
 
   void _clearSelectionAndFocusEmptyDetail() {
-    selectedArticle.value = null;
+    controller.selectedArticle.value = null;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _isActiveMacRecentRead) {
         _emptyDetailFocusNode.requestFocus();
@@ -86,17 +95,16 @@ class _RecentReadPageState extends State<RecentReadPage> {
     final list = controller.articles;
     if (list.isEmpty) return;
 
-    final selected = selectedArticle.value;
+    final selected = controller.selectedArticle.value;
     if (selected == null) {
       final next = delta < 0 ? list.last : list.first;
-      selectedArticle.value = next;
+      controller.selectedArticle.value = next;
       _scrollToArticle(next.entryId);
       return;
     }
     final currentIndex = list.indexWhere((a) => a.entryId == selected.entryId);
     final nextIndex = (currentIndex + delta).clamp(0, list.length - 1);
-    if (nextIndex < 0 || nextIndex >= list.length) return;
-    selectedArticle.value = list[nextIndex];
+    controller.selectedArticle.value = list[nextIndex];
     _scrollToArticle(list[nextIndex].entryId);
   }
 
@@ -123,6 +131,7 @@ class _RecentReadPageState extends State<RecentReadPage> {
   void _handleMacArticleTap(ArticleModel article) {
     final now = DateTime.now();
     final isDoubleTap =
+        controller.selectedArticle.value != null &&
         _lastArticleTapEntryId == article.entryId &&
         _lastArticleTapAt != null &&
         now.difference(_lastArticleTapAt!).inMilliseconds < 300;
@@ -130,7 +139,7 @@ class _RecentReadPageState extends State<RecentReadPage> {
     // 只记录最近阅读，不标记已读；本次页面会话不立即按最新阅读时间重排，
     // 下次重新进入或明确刷新时再排序，避免列表跳动。
     LocalArticleDbService.recordReadHistory(article.entryId);
-    selectedArticle.value = article;
+    controller.selectedArticle.value = article;
     _lastArticleTapEntryId = article.entryId;
     _lastArticleTapAt = now;
 
@@ -163,85 +172,76 @@ class _RecentReadPageState extends State<RecentReadPage> {
                 style: TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
               ),
             ),
-      body: Obx(() {
-        final state = controller.loadingState.value;
-
-        final content = switch (state) {
-          Loading() => const Center(child: CircularProgressIndicator()),
-          LoadError(:final errMsg) => Center(child: Text(errMsg ?? '加载失败')),
-          Success() => Builder(builder: _buildListView),
-        };
-
-        if (Platform.isMacOS) {
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SizedBox(
-                width: 380,
-                child: MacHeaderPane(
-                  headerHeight: kToolbarHeight,
-                  header: AppBar(
-                    title: const MacOSWindowDragArea(
-                      child: Text(
-                        '最近阅读',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
+      body: Platform.isMacOS
+          ? Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  width: 380,
+                  child: MacHeaderPane(
+                    headerHeight: kToolbarHeight,
+                    header: AppBar(
+                      title: const MacOSWindowDragArea(
+                        child: Text(
+                          '最近阅读',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
+                      backgroundColor: Colors.transparent,
+                      centerTitle: false,
+                      elevation: 0,
+                      scrolledUnderElevation: 0,
                     ),
-                    backgroundColor: Colors.transparent,
-                    centerTitle: false,
-                    elevation: 0,
-                    scrolledUnderElevation: 0,
+                    body: Builder(builder: _buildListView),
                   ),
-                  body: content,
                 ),
-              ),
-              VerticalDivider(
-                width: 1,
-                thickness: 1,
-                color: Theme.of(context).colorScheme.outlineVariant
-                    .withValues(alpha: 0.3),
-              ),
-              Expanded(
-                child: Obx(() {
-                  final selected = selectedArticle.value;
-                  if (selected == null) {
-                    return MacSplitDetailEmptyPlaceholder(
-                      topInset:
-                          MediaQuery.paddingOf(context).top + kToolbarHeight,
-                      focusNode: _emptyDetailFocusNode,
-                    );
-                  }
-                  bool isDetailActive() => _isActiveMacRecentRead;
-                  return MacArticleDetailStack(
-                    key: ValueKey(selected.entryId),
-                    isActive: isDetailActive,
-                    rootBuilder: (_, openRelatedArticle) => ArticlePageView(
-                      article: selected,
-                      isSplitView: true,
+                VerticalDivider(
+                  width: 1,
+                  thickness: 1,
+                  color: Theme.of(context).colorScheme.outlineVariant
+                      .withValues(alpha: 0.3),
+                ),
+                Expanded(
+                  child: Obx(() {
+                    final selected = controller.selectedArticle.value;
+                    if (selected == null) {
+                      return MacSplitDetailEmptyPlaceholder(
+                        topInset:
+                            MediaQuery.paddingOf(context).top + kToolbarHeight,
+                        focusNode: _emptyDetailFocusNode,
+                      );
+                    }
+                    bool isDetailActive() => _isActiveMacRecentRead;
+                    return MacArticleDetailStack(
+                      key: ValueKey(selected.entryId),
                       isActive: isDetailActive,
-                      isSelectedArticle: (entryId) =>
-                          selectedArticle.value?.entryId == entryId,
-                      onClose: _clearSelectionAndFocusEmptyDetail,
-                      onPrevious: () => _selectRelativeArticle(-1),
-                      onNext: () => _selectRelativeArticle(1),
-                      onOpenRelatedArticle: openRelatedArticle,
-                      onOpenOriginalAndMarkRead: () {
-                        final current = selectedArticle.value;
-                        if (current != null) _openOriginalAndMarkRead(current);
-                      },
-                    ),
-                  );
-                }),
-              ),
-            ],
-          );
-        }
-
-        return MobileEdgeFadeStack(child: content);
-      }),
+                      rootBuilder: (_, openRelatedArticle) => ArticlePageView(
+                        article: selected,
+                        isSplitView: true,
+                        isActive: isDetailActive,
+                        isSelectedArticle: (entryId) =>
+                            controller.selectedArticle.value?.entryId ==
+                            entryId,
+                        onClose: _clearSelectionAndFocusEmptyDetail,
+                        onPrevious: () => _selectRelativeArticle(-1),
+                        onNext: () => _selectRelativeArticle(1),
+                        onOpenRelatedArticle: openRelatedArticle,
+                        onOpenOriginalAndMarkRead: () {
+                          final current = controller.selectedArticle.value;
+                          if (current != null) {
+                            _openOriginalAndMarkRead(current);
+                          }
+                        },
+                      ),
+                    );
+                  }),
+                ),
+              ],
+            )
+          : MobileEdgeFadeStack(child: Builder(builder: _buildListView)),
     );
   }
 
@@ -283,7 +283,7 @@ class _RecentReadPageState extends State<RecentReadPage> {
               itemBuilder: (context, index) {
                 final article = controller.articles[index];
                 return Obx(() {
-                  final selectedId = selectedArticle.value?.entryId;
+                  final selectedId = controller.selectedArticle.value?.entryId;
                   return ArticleCard(
                     key: _itemKeys.putIfAbsent(
                       article.entryId,
@@ -297,25 +297,8 @@ class _RecentReadPageState extends State<RecentReadPage> {
                       if (Platform.isMacOS) {
                         _handleMacArticleTap(article);
                       } else {
-                        // 只记录最近阅读；本次会话不重排列表，固定当前可见
-                        // 顺序与选中文章，避免列表跳到顶部。
-                        LocalArticleDbService.recordReadHistory(
-                          article.entryId,
-                        );
-                        final sequence = controller.articles.toList();
-                        // PageView 索引按 entryId 重新查找，禁止使用可能
-                        // 已过期的旧下标。
-                        final resolvedIndex = sequence.indexWhere(
-                          (candidate) => candidate.entryId == article.entryId,
-                        );
-                        Get.toNamed(
-                          Routes.article,
-                          arguments: {
-                            'article': article,
-                            'sequence': sequence,
-                            'index': resolvedIndex < 0 ? 0 : resolvedIndex,
-                          },
-                        );
+                        // The reader records history once it actually opens.
+                        openArticleFromList(article, controller.articles);
                       }
                     },
                   );

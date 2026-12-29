@@ -3,6 +3,7 @@
 import 'dart:io';
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_gallery_saver_plus/image_gallery_saver_plus.dart';
@@ -277,7 +278,7 @@ class _ImageGalleryPageState extends State<ImageGalleryPage>
   }
 
   Future<void> _copyImage(String url) async {
-    final bytes = await _downloadBytes(url);
+    final bytes = await ImageClipboard.downloadBytes(url);
     if (bytes == null) {
       AppFeedback.error('复制失败', '无法下载图片数据');
       return;
@@ -305,7 +306,7 @@ class _ImageGalleryPageState extends State<ImageGalleryPage>
 
   Future<void> _saveImage(String url) async {
     try {
-      final bytes = await _downloadBytes(url);
+      final bytes = await ImageClipboard.downloadBytes(url);
       if (bytes == null) {
         AppFeedback.error('保存失败', '无法下载图片数据');
         return;
@@ -326,8 +327,10 @@ class _ImageGalleryPageState extends State<ImageGalleryPage>
           AppFeedback.success('已保存', '图片已保存到本地');
         }
       } else {
-        final status = await Permission.storage.request();
-        if (!status.isGranted) {
+        // Android 10+ 通过 MediaStore 写入本应用创建的图片。
+        if (Platform.isAndroid &&
+            (await DeviceInfoPlugin().androidInfo).version.sdkInt < 29 &&
+            !(await Permission.storage.request()).isGranted) {
           AppFeedback.warning('权限不足', '请授予存储权限后重试');
           return;
         }
@@ -349,17 +352,13 @@ class _ImageGalleryPageState extends State<ImageGalleryPage>
       final dir = await getTemporaryDirectory();
       final file = File('${dir.path}/share_img_${url.hashCode}.jpg');
       if (!file.existsSync()) {
-        final bytes = await _downloadBytes(url);
+        final bytes = await ImageClipboard.downloadBytes(url);
         if (bytes != null) await file.writeAsBytes(bytes);
       }
       return file.existsSync() ? file : null;
     } catch (_) {
       return null;
     }
-  }
-
-  Future<Uint8List?> _downloadBytes(String url) async {
-    return ImageClipboard.downloadBytes(url);
   }
 
   @override

@@ -3,13 +3,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 typedef ImplicitItemKey<T> = Object Function(T item);
-typedef AnimatedItemBuilder<T> =
-    Widget Function(
-      BuildContext context,
-      T item,
-      int index,
-      Animation<double> animation,
-    );
+typedef AnimatedItemBuilder<T> = Widget Function(
+  BuildContext context,
+  T item,
+  int index,
+  Animation<double> animation,
+);
 typedef AnimatedItemLifecycle<T> = void Function(T item);
 
 class ImplicitlyAnimatedList<T> extends StatefulWidget {
@@ -17,7 +16,6 @@ class ImplicitlyAnimatedList<T> extends StatefulWidget {
   final ImplicitItemKey<T> itemKey;
   final AnimatedItemBuilder<T> itemBuilder;
   final AnimatedItemBuilder<T>? removedItemBuilder;
-  final Widget Function(BuildContext context, int index)? separatorBuilder;
   final Duration insertDuration;
   final Duration removeDuration;
   final Curve insertCurve;
@@ -37,7 +35,6 @@ class ImplicitlyAnimatedList<T> extends StatefulWidget {
     required this.itemKey,
     required this.itemBuilder,
     this.removedItemBuilder,
-    this.separatorBuilder,
     this.insertDuration = const Duration(milliseconds: 220),
     this.removeDuration = const Duration(milliseconds: 180),
     this.insertCurve = Curves.easeOutCubic,
@@ -150,32 +147,7 @@ class _ImplicitlyAnimatedListState<T> extends State<ImplicitlyAnimatedList<T>> {
     Animation<double> animation,
   ) {
     final builder = widget.removedItemBuilder ?? widget.itemBuilder;
-    final child = builder(context, item, index, animation);
-    return _withSeparator(context, index, animation, child);
-  }
-
-  Widget _withSeparator(
-    BuildContext context,
-    int index,
-    Animation<double> animation,
-    Widget child,
-  ) {
-    final separatorBuilder = widget.separatorBuilder;
-    if (separatorBuilder == null || index >= _items.length - 1) {
-      return child;
-    }
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        child,
-        SizeTransition(
-          sizeFactor: animation,
-          child: separatorBuilder(context, index),
-        ),
-      ],
-    );
+    return builder(context, item, index, animation);
   }
 
   @override
@@ -195,8 +167,7 @@ class _ImplicitlyAnimatedListState<T> extends State<ImplicitlyAnimatedList<T>> {
           parent: animation,
           curve: widget.insertCurve,
         );
-        final child = widget.itemBuilder(context, _items[index], index, curved);
-        return _withSeparator(context, index, kAlwaysCompleteAnimation, child);
+        return widget.itemBuilder(context, _items[index], index, curved);
       },
     );
   }

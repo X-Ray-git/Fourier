@@ -5,6 +5,85 @@ import 'package:fourier/pages/article/widgets/html_chunk_card.dart';
 import 'package:fourier/utils/html_chunk_parser.dart';
 
 void main() {
+  test(
+    'escaped text survives a second HTML parse in paragraphs and headings',
+    () {
+      final chunks = HtmlChunkParser.parseSync(
+        '&lt;stdatomic.h&gt;'
+        '<h2>&lt;vector&gt; &amp;amp; <em>API</em>'
+        '<img src="//example.com/icon.png"></h2>',
+      );
+
+      expect(chunks.map((chunk) => chunk.type), [
+        HtmlChunkType.paragraph,
+        HtmlChunkType.heading,
+        HtmlChunkType.image,
+      ]);
+      expect(chunks.first.content, '&lt;stdatomic.h&gt;');
+      expect(chunks[1].content, '&lt;vector&gt; &amp;amp; <em>API</em>');
+    },
+  );
+
+  test('heading keeps linked text and emits its nested image once', () {
+    final chunks = HtmlChunkParser.parseSync(
+      '<h2><a href="#details"><strong>标题</strong>'
+      '<img src=" //example.com/photo.png "></a></h2>',
+    );
+
+    expect(chunks.map((chunk) => chunk.type), [
+      HtmlChunkType.heading,
+      HtmlChunkType.image,
+    ]);
+    expect(chunks.first.headingLevel, 2);
+    expect(chunks.first.content, '<a href="#details"><strong>标题</strong></a>');
+    expect(chunks.last.imageSrc, 'https://example.com/photo.png');
+  });
+
+  test('relative lengths and line height do not set media dimensions', () {
+    final chunks = HtmlChunkParser.parseSync('''
+<img src="https://example.com/a" width="100%" height="2em"
+     style="max-width: 120px; line-height: 40px">
+<iframe src="https://example.com/b" style="width: 80vw; height: 50%"></iframe>
+<img src="https://example.com/c" width="-20" height="30px-invalid">
+''');
+
+    expect(chunks, hasLength(3));
+    for (final chunk in chunks) {
+      expect(chunk.imageWidth, isNull);
+      expect(chunk.imageHeight, isNull);
+    }
+  });
+
+  test('fixed attributes take precedence over exact style properties', () {
+    final chunks = HtmlChunkParser.parseSync('''
+<img src="https://example.com/a" width="320" height="auto"
+     style="width: 40px; line-height: 20px; HEIGHT: 120.5px !important">
+<img src="https://example.com/b" width="100%" height="64px"
+     style="min-width: 1px; width: 128px">
+''');
+
+    expect((chunks.first.imageWidth, chunks.first.imageHeight), (320, 120.5));
+    expect((chunks.last.imageWidth, chunks.last.imageHeight), (128, 64));
+  });
+
+  test('absolute CSS lengths convert to pixels', () {
+    for (final unit in ['1in', '2.54cm', '25.4mm', '101.6Q', '72pt', '6pc']) {
+      expect(HtmlChunkParser.pixelDimension(unit), closeTo(96, 0.001));
+    }
+  });
+
+  test(
+    'layout can use maximum dimensions without overriding intrinsic size',
+    () {
+      const style = 'min-height: 2px; max-height: 24px; line-height: 18px';
+      expect(HtmlChunkParser.stylePixelDimension(style, 'height'), isNull);
+      expect(
+        HtmlChunkParser.stylePixelDimension(style, 'height', includeMax: true),
+        24,
+      );
+    },
+  );
+
   test('empty formatting structures do not become selectable text chunks', () {
     const html = '''
 <p><br></p>

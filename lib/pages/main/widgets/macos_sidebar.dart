@@ -14,10 +14,9 @@ import '../../../common/widgets/macos_window_drag_area.dart';
 import '../../../common/widgets/silent_group_dialog.dart';
 import '../../../http/init.dart';
 import '../../../models/feed.dart';
-import '../../../services/feed_readability_settings_service.dart';
+import '../../../services/feed_automation.dart';
 import '../../../services/animation_activity_monitor.dart';
 import '../../../services/feed_silent_settings_service.dart';
-import '../../../services/feed_translation_settings_service.dart';
 import '../../../services/subscription_management_service.dart';
 import '../../subscriptions/subscriptions_controller.dart';
 import '../../subscriptions/macos_subscription_dialog.dart';
@@ -56,7 +55,7 @@ class MacOSSidebar extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const _SidebarHeader(),
+                const MacOSWindowDragArea(child: SizedBox(height: 38)),
                 Obx(() {
                   final isSelected =
                       currentIndex == 0 &&
@@ -127,10 +126,7 @@ class MacOSSidebar extends StatelessWidget {
                     }
 
                     final nodes = subController.sidebarNodes;
-                    final silentFeeds = subController.silentFeeds;
-                    if (nodes.isEmpty &&
-                        silentFeeds.isEmpty &&
-                        FeedSilentSettingsService.groups.isEmpty) {
+                    if (nodes.isEmpty && subController.silentGroups.isEmpty) {
                       return Center(
                         child: Text(
                           '暂无订阅源',
@@ -181,7 +177,6 @@ class MacOSSidebar extends StatelessWidget {
                                     isExpanded: isExpanded,
                                     isSelected: isSelected,
                                     badgeCount: subController.unreadForCategory(
-                                      category.name,
                                       category.feeds,
                                     ),
                                     onToggle: isTemporarilyRevealed
@@ -230,22 +225,7 @@ class MacOSSidebar extends StatelessWidget {
                                             feed.feedId,
                                           ),
                                           indentLevel: 2,
-                                          trailing: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              _FeedAutoReadabilityIcon(
-                                                feedId: feed.feedId,
-                                              ),
-                                              const SizedBox(width: 2),
-                                              _FeedAutoTranslateIcon(
-                                                feedId: feed.feedId,
-                                              ),
-                                              const SizedBox(width: 2),
-                                              _FeedSilentIcon(
-                                                feedId: feed.feedId,
-                                              ),
-                                            ],
-                                          ),
+                                          trailing: _FeedActions(feed.feedId),
                                           onTap: () {
                                             timelineController.setTimelineScope(
                                               feedId: feed.feedId,
@@ -661,8 +641,6 @@ class _SilentFeedsGroup extends StatelessWidget {
               children: [
                 _CategoryItem(
                   label: node.name,
-                  collapsedIcon: Icons.folder_outlined,
-                  expandedIcon: Icons.folder_open_outlined,
                   isExpanded: expanded,
                   isSelected: selected,
                   badgeCount: unread,
@@ -743,16 +721,7 @@ class _SilentFeedItem extends StatelessWidget {
         isSelected: selected,
         badgeCount: subController.rawUnreadFor(feed.feedId),
         indentLevel: 2,
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _FeedAutoReadabilityIcon(feedId: feed.feedId),
-            const SizedBox(width: 2),
-            _FeedAutoTranslateIcon(feedId: feed.feedId),
-            const SizedBox(width: 2),
-            _FeedSilentIcon(feedId: feed.feedId),
-          ],
-        ),
+        trailing: _FeedActions(feed.feedId),
         onTap: () {
           timelineController.setTimelineScope(
             silent: true,
@@ -912,15 +881,6 @@ class _MacOSSidebarBorderPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _MacOSSidebarBorderPainter oldDelegate) {
     return radius != oldDelegate.radius || isDark != oldDelegate.isDark;
-  }
-}
-
-class _SidebarHeader extends StatelessWidget {
-  const _SidebarHeader();
-
-  @override
-  Widget build(BuildContext context) {
-    return const MacOSWindowDragArea(child: SizedBox(height: 38));
   }
 }
 
@@ -1098,8 +1058,6 @@ class _CategoryGroup extends StatelessWidget {
 
 class _CategoryItem extends StatelessWidget {
   final String label;
-  final IconData collapsedIcon;
-  final IconData expandedIcon;
   final bool isExpanded;
   final bool isSelected;
   final int badgeCount;
@@ -1110,8 +1068,6 @@ class _CategoryItem extends StatelessWidget {
 
   const _CategoryItem({
     required this.label,
-    this.collapsedIcon = Icons.folder_outlined,
-    this.expandedIcon = Icons.folder_open_outlined,
     required this.isExpanded,
     required this.isSelected,
     required this.badgeCount,
@@ -1166,7 +1122,9 @@ class _CategoryItem extends StatelessWidget {
                   ),
                 ),
                 Icon(
-                  isExpanded ? expandedIcon : collapsedIcon,
+                  isExpanded
+                      ? Icons.folder_open_outlined
+                      : Icons.folder_outlined,
                   size: 16,
                   color: isSelected ? cs.primary : cs.onSurfaceVariant,
                 ),
@@ -1459,31 +1417,37 @@ class _UnreadBadge extends StatelessWidget {
   }
 }
 
-// ─── Feed 侧边栏自动拉取/翻译开关图标 ──────────────────
+class _FeedActions extends StatelessWidget {
+  final String feedId;
+  const _FeedActions(this.feedId);
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      _FeedAutoReadabilityIcon(feedId: feedId),
+      const SizedBox(width: 2),
+      _FeedAutoTranslateIcon(feedId: feedId),
+      const SizedBox(width: 2),
+      _FeedSilentIcon(feedId: feedId),
+    ],
+  );
+}
 
 class _FeedAutoReadabilityIcon extends StatelessWidget {
   final String feedId;
   const _FeedAutoReadabilityIcon({required this.feedId});
 
-  void _toggle() {
-    final next = !FeedReadabilitySettingsService.isAutoReadabilityEnabled(
-      feedId,
-    );
-    FeedReadabilitySettingsService.setAutoReadability(feedId, next);
-  }
-
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Obx(() {
-      final _ = FeedReadabilitySettingsService.version.value;
-      final enabled = FeedReadabilitySettingsService.isAutoReadabilityEnabled(
-        feedId,
-      );
+      final _ = FeedAutomation.readability.version.value;
+      final enabled = FeedAutomation.readability.isEnabled(feedId);
       return AppGlassTooltip(
         message: enabled ? '已开启自动拉取全文' : '自动拉取全文',
         child: InkWell(
-          onTap: _toggle,
+          onTap: () => FeedAutomation.readability.toggle(feedId),
           borderRadius: BorderRadius.circular(4),
           child: Padding(
             padding: const EdgeInsets.all(2),
@@ -1505,23 +1469,16 @@ class _FeedAutoTranslateIcon extends StatelessWidget {
   final String feedId;
   const _FeedAutoTranslateIcon({required this.feedId});
 
-  void _toggle() {
-    final next = !FeedTranslationSettingsService.isAutoTranslateEnabled(feedId);
-    FeedTranslationSettingsService.setAutoTranslate(feedId, next);
-  }
-
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Obx(() {
-      final _ = FeedTranslationSettingsService.version.value;
-      final enabled = FeedTranslationSettingsService.isAutoTranslateEnabled(
-        feedId,
-      );
+      final _ = FeedAutomation.translation.version.value;
+      final enabled = FeedAutomation.translation.isEnabled(feedId);
       return AppGlassTooltip(
         message: enabled ? '已开启自动翻译' : '自动翻译',
         child: InkWell(
-          onTap: _toggle,
+          onTap: () => FeedAutomation.translation.toggle(feedId),
           borderRadius: BorderRadius.circular(4),
           child: Padding(
             padding: const EdgeInsets.all(2),

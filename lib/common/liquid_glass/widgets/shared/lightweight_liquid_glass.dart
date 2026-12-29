@@ -1,10 +1,12 @@
 // ignore_for_file: require_trailing_commas
 import 'dart:math' as math;
 import 'dart:ui' as ui;
+
 import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
+
 import '../../src/renderer/liquid_glass_renderer.dart';
 import 'inherited_liquid_glass.dart';
 
@@ -114,7 +116,7 @@ class LightweightLiquidGlass extends StatefulWidget {
   final GlobalKey? backgroundKey;
   // Cache the FragmentProgram (compiled shader code) globally
   static ui.FragmentProgram? _cachedProgram;
-  static bool _isPreparing = false;
+  static Future<void>? _preparing;
   // On native: Share one shader instance (efficient)
   // On web: Each widget needs its own instance (CanvasKit requirement)
   static ui.FragmentShader? _sharedShader; // Native only
@@ -126,35 +128,46 @@ class LightweightLiquidGlass extends StatefulWidget {
   @visibleForTesting
   static void resetForTesting() {
     _cachedProgram = null;
+    _sharedShader?.dispose();
     _sharedShader = null;
-    _isPreparing = false;
+    _preparing = null;
     _dummyImage?.dispose();
     _dummyImage = null;
   }
 
   /// Global pre-warm method - loads and compiles the shader program.
-  static Future<void> preWarm() async {
-    if (_cachedProgram != null || _isPreparing) return;
-    _isPreparing = true;
+  static Future<void> preWarm() {
+    if (_cachedProgram != null) return Future.value();
+    return _preparing ??= _loadShader().whenComplete(() => _preparing = null);
+  }
+
+  static Future<void> _loadShader() async {
     const path = 'shaders/liquid_glass/lightweight_glass.frag';
-    const testPath = 'shaders/liquid_glass/lightweight_glass.frag';
     try {
       ui.FragmentProgram program;
       try {
         program = await ui.FragmentProgram.fromAsset(path);
       } catch (_) {
-        // Fallback for unit tests where package prefix may not be resolved
-        program = await ui.FragmentProgram.fromAsset(testPath);
+        // Retry once in case of a transient asset load failure.
+        program = await ui.FragmentProgram.fromAsset(path);
       }
+      final shader = kIsWeb ? null : program.fragmentShader();
       // Allocate the dummy image only after program load succeeds — avoids
       // leaking a GPU allocation when the shader fails to compile.
       final recorder = ui.PictureRecorder();
       ui.Canvas(recorder);
-      _dummyImage = recorder.endRecording().toImageSync(1, 1);
+      final picture = recorder.endRecording();
+      try {
+        _dummyImage = picture.toImageSync(1, 1);
+      } catch (_) {
+        shader?.dispose();
+        rethrow;
+      } finally {
+        picture.dispose();
+      }
       _cachedProgram = program;
-      // On native platforms, create the shared shader instance
+      _sharedShader = shader;
       if (!kIsWeb) {
-        _sharedShader = program.fragmentShader();
         debugPrint(
           '[LightweightGlass] ✓ Shader precached (native shared mode)',
         );
@@ -165,8 +178,6 @@ class LightweightLiquidGlass extends StatefulWidget {
       }
     } catch (e) {
       debugPrint('[LightweightGlass] Pre-warm failed: $e');
-    } finally {
-      _isPreparing = false;
     }
   }
 
@@ -177,9 +188,8 @@ class LightweightLiquidGlass extends StatefulWidget {
 class _LightweightLiquidGlassState extends State<LightweightLiquidGlass>
     with SingleTickerProviderStateMixin {
   ui.FragmentShader? _webShader; // Web only: per-widget instance
-  bool _loggedCreation = false;
   ui.Image? _backgroundImage;
-  // Ticker-driven background refresh (same proven pattern as GlassEffect).
+  // Ticker-driven background refresh.
   // Fires every frame while a backgroundKey is active; stops automatically
   // when no key is present — zero overhead for glass widgets without a background.
   late final Ticker _ticker;
@@ -323,24 +333,18 @@ class _LightweightLiquidGlassState extends State<LightweightLiquidGlass>
   }
 
   Future<void> _initShader() async {
-    // Ensure program is loaded
-    if (LightweightLiquidGlass._cachedProgram == null) {
-      await LightweightLiquidGlass.preWarm();
+    final cached = LightweightLiquidGlass._cachedProgram;
+    if (cached != null) {
+      if (kIsWeb) _webShader = cached.fragmentShader();
+      return;
     }
-    // On web, create a per-widget shader instance
-    if (kIsWeb && LightweightLiquidGlass._cachedProgram != null) {
-      if (mounted) {
-        setState(() {
-          _webShader = LightweightLiquidGlass._cachedProgram!.fragmentShader();
-          if (!_loggedCreation) {
-            debugPrint(
-              '[LightweightGlass] ✓ Created web shader for ${widget.shape.runtimeType}',
-            );
-            _loggedCreation = true;
-          }
-        });
-      }
-    }
+    await LightweightLiquidGlass.preWarm();
+    final program = LightweightLiquidGlass._cachedProgram;
+    if (!mounted || program == null) return;
+    // Every widget built with the fallback must pass the ready shader to paint.
+    setState(() {
+      if (kIsWeb) _webShader = program.fragmentShader();
+    });
   }
 
   @override
@@ -526,26 +530,17 @@ class _LightweightGlassEffect extends SingleChildRenderObjectWidget {
 
 class _RenderLightweightGlass extends RenderProxyBox {
   _RenderLightweightGlass({
-    required ui.FragmentShader? shader,
-    required LiquidGlassSettings settings,
-    required LiquidShape shape,
-    required bool skipBlur,
-    required double glowIntensity,
-    required double densityFactor,
-    required double indicatorWeight,
-    required double backdropLuma,
-    ui.Image? backgroundImage,
-    GlobalKey? backgroundKey,
-  }) : _shader = shader,
-       _settings = settings,
-       _shape = shape,
-       _skipBlur = skipBlur,
-       _glowIntensity = glowIntensity,
-       _densityFactor = densityFactor,
-       _indicatorWeight = indicatorWeight,
-       _backdropLuma = backdropLuma,
-       _backgroundImage = backgroundImage,
-       _backgroundKey = backgroundKey;
+    required this._shader,
+    required this._settings,
+    required this._shape,
+    required this._skipBlur,
+    required this._glowIntensity,
+    required this._densityFactor,
+    required this._indicatorWeight,
+    required this._backdropLuma,
+    this._backgroundImage,
+    this._backgroundKey,
+  });
   ui.FragmentShader? _shader;
   ui.FragmentShader? get shader => _shader;
   set shader(ui.FragmentShader? value) {

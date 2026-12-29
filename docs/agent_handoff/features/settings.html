@@ -58,7 +58,7 @@
 - LLM 模型/配置值。
 - Prompt 模板。
 - 已读同步窗口。
-- 角标策略。
+- Android 可选未读数、红点或关闭，选择与重选显示策略时会请求通知权限。macOS 固定显示非静默未读数，归零清除。
 - 文章内容最大宽度。
 - macOS max fling velocity。
 - 外观模式：`system`、`light`、`dark`。
@@ -72,7 +72,8 @@
 - 导出内容可能包含敏感值；UI 应提醒用户。
 - 备份格式继续保持 `version: 1`，并继续导出长期 `session_token`，因此旧备份和当前备份都可以在重新安装后恢复登录，不需要强制重新走浏览器。
 - 静默分组也属于两端配置备份：组定义用 `feed_silent_groups_v1` JSON 字符串保存稳定 ID、名称与数组顺序，`feed_silent_group_assignment_<feedId>` 保存归属，旧静默布尔值沿用。导入先校验定义/重复名称/保留 ID，再整体替换本地受管理配置，不按同名合并；不存在的组或非静默源的残留归属被移除。导入只有旧静默开关的备份会清除本地分组并将对应源归入未分组，但保留其静默状态。无需提升备份格式版本，不自动经 Folo 同步。Android 不提供的“文章批量导出”不影响此配置备份能力。
-- 导入必须先完整解析并验证候选 Session Token，验证通过后才能替换当前账号数据。无效或过期 Token 不能先覆盖当前设置，也不能触发本地账号数据清理。
+- 备份中的 Session Token 先去除首尾空白，再用于比较、验证和保存。与当前值相同则保留账号数据，空值按本地退出处理。不同的非空 Token 需要验证，明确无效或过期时停止导入。仅网络错误允许用户再次确认后继续。
+- 导入等待设置卡片已排队的写入完成，再替换白名单内配置。成功后已打开的 Prompt、模型和偏好编辑器重新读取导入值。账号清理与写入失败的处理见[账号数据生命周期](../architecture/storage-and-cache.html#账号数据生命周期)。
 
 Folo 登录与退出：
 
@@ -138,7 +139,7 @@ Android UI：
 
 - macOS 与 Android 的“关于”区域都提供“检查更新”，这是唯一更新检查入口。当前明确不在启动、刷新、恢复前台或后台任务中自动访问 GitHub；以后若改变必须作为独立产品决策，不能顺手加入定时器。
 - Android 手动读取 `X-Ray-git/Fourier` 最新正式 GitHub Release，严格选择与 tag 对应的 `Fourier-android-vX.Y.Z.apk`。发现新版本后展示 Release notes、文件大小和下载进度；下载完成必须按 GitHub asset 的 `sha256` digest 校验，再调用系统安装器。首次使用由 Android 引导用户授权 Fourier 安装未知应用，返回后再次点击即可复用已校验的临时 APK，不应重复下载。
-- Android 不自动安装、不绕过系统确认、不嵌入 GitHub Token，也不读取 prerelease。网络、格式、摘要或安装器错误都应明确反馈；取消下载时删除不完整文件。
+- Android 不自动安装、不绕过系统确认、不嵌入 GitHub Token，也不读取 prerelease。网络、格式、摘要或安装器错误都应明确反馈；取消下载时删除不完整文件。调起安装器或跳转权限设置后，更新框退出下载状态，允许重试或返回。
 - macOS 的按钮直接调用 Sparkle 2 标准手动更新界面。Sparkle 负责检查、Ed25519 校验、下载、沙盒外替换与重启；不要另写解压 ZIP、覆盖 `/Applications` 或自行重启的安装器。`SUEnableAutomaticChecks` 与 `SUAllowsAutomaticUpdates` 均保持关闭，Runner 还会显式把 `automaticallyChecksForUpdates` 设为 false。
 - 第一版带更新器的安装包仍需用户手动安装。只有从该版本开始，后续版本才能在应用内完成升级。
 

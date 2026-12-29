@@ -1,17 +1,17 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:intl/intl.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
+import 'package:synchronized/synchronized.dart';
 
-import '../../common/constants/constants.dart';
 import '../../http/feed_http.dart';
 import '../../http/init.dart';
 import '../../models/article.dart';
 import '../../models/feed.dart';
-import '../../router/app_pages.dart';
+import '../timeline/article_snapshots.dart';
+import '../widgets/article_list_chrome.dart';
+import '../widgets/article_navigation.dart';
 import '../../services/external_link_service.dart';
 import '../../utils/source_taxonomy.dart';
 import '../../common/widgets/feedback_toast.dart';
@@ -31,19 +31,14 @@ import '../../common/widgets/silent_group_dialog.dart';
 import '../../services/account_service.dart';
 import '../../services/account_session_guard.dart';
 import '../../services/article_image_service.dart';
-import '../../services/analysis_event_ledger.dart';
-import '../../services/entry_snapshot_collector.dart';
 import '../../services/content_cache_service.dart';
 import '../../services/local_article_db_service.dart';
-import '../../services/auto_readability_worker.dart';
 import '../../services/article_state_notifier.dart';
 import '../../services/classification_updates.dart';
 import '../../services/read_sync_service.dart';
 import '../../services/feed_silent_settings_service.dart';
-import '../../services/feed_translation_settings_service.dart';
-import '../../services/feed_readability_settings_service.dart';
+import '../../services/feed_automation.dart';
 import '../../services/undo_service.dart';
-import '../../utils/storage.dart';
 import '../widgets/article_card.dart';
 import '../timeline/timeline_controller.dart';
 import '../subscriptions/subscriptions_controller.dart';
@@ -79,14 +74,13 @@ class FeedDetailController extends GetxController {
   late final String _cacheScope;
   final Map<String, FeedModel> _feedMap = {};
   bool _feedsLoaded = false;
-  bool _isRefreshingRecentRead = false;
+  final _readWindowLock = Lock();
   int _loadGeneration = 0;
-  late final StreamSubscription<ClassificationBatch> _classificationSubscription;
+  late final StreamSubscription<ClassificationBatch>
+  _classificationSubscription;
   late final Worker _articleStateWorker;
 
   final articles = <ArticleModel>[].obs;
-  final isAutoTranslateEnabled = false.obs;
-  final isAutoReadabilityEnabled = false.obs;
   final isSilentEnabled = false.obs;
   final readFilter = 0.obs; // 0=未读, 1=全部, 2=已读
   final allArticles = <ArticleModel>[].obs; // 全量（含已读）
@@ -111,11 +105,11 @@ class FeedDetailController extends GetxController {
     _cacheScope =
         filterFeedId ??
         'category:${filterCategory ?? 'view:${filterView ?? 'all'}'}';
-    refreshAutoTranslateStatus();
-    refreshAutoReadabilityStatus();
     refreshSilentStatus();
     _classificationSubscription = ClassificationUpdates.batches.listen((batch) {
-      if (batch.patch(allArticles, includeMissing: _matchesScope)) _applyFilter();
+      if (batch.patch(allArticles, includeMissing: _matchesScope)) {
+        _applyFilter();
+      }
     });
     _articleStateWorker = ever(
       ArticleStateNotifier.version,
@@ -153,13 +147,10 @@ class FeedDetailController extends GetxController {
     }
   }
 
-  void setReadFilter(int value, {bool clearSelection = false}) {
-    if (readFilter.value == value && !clearSelection) return;
+  void setReadFilter(int value) {
     readFilter.value = value;
     _applyFilter();
-    if (clearSelection) {
-      selectedArticle.value = null;
-    }
+    selectedArticle.value = null;
   }
 
   void selectRelativeArticle(int delta) {
@@ -170,7 +161,6 @@ class FeedDetailController extends GetxController {
         ? -1
         : articles.indexWhere((a) => a.entryId == selected.entryId);
     final nextIndex = (currentIndex + delta).clamp(0, articles.length - 1);
-    if (nextIndex < 0 || nextIndex >= articles.length) return;
     selectedArticle.value = articles[nextIndex];
     scrollToArticle(articles[nextIndex].entryId);
   }
@@ -215,33 +205,25 @@ class FeedDetailController extends GetxController {
   void _refreshFromLocal() {
     final eid = ArticleStateNotifier.lastEntryId;
     if (eid == null) return;
-    // 增量：读单篇
-    final raw = GStorage.articleDb.get(eid);
-    if (raw is! Map) return;
-    final article = ArticleModel.fromCache(Map<String, dynamic>.from(raw));
-    if (!_matchesScope(article)) return;
-
-    final merged = LocalArticleDbService.mergeReadOverrides([article]).first;
-    // 同步更新 allArticles
-    final ai = allArticles.indexWhere((a) => a.entryId == eid);
-    if (ai >= 0) {
-      allArticles[ai] = merged;
-      allArticles.refresh();
+    final article = LocalArticleDbService.readArticle(eid);
+    if (article == null || !_matchesScope(article)) return;
+    final index = allArticles.indexWhere((row) => row.entryId == eid);
+    if (index >= 0) {
+      allArticles[index] = article;
     } else {
-      allArticles.add(merged);
+      // Merged read overrides can yield a fixed-length list.
+      allArticles.value = [...allArticles, article];
     }
     _applyFilter();
   }
 
-  void refreshAutoTranslateStatus() {
-    final feedId = filterFeedId;
-    if (feedId == null || feedId.isEmpty) {
-      isAutoTranslateEnabled.value = false;
-      return;
-    }
-    isAutoTranslateEnabled.value =
-        FeedTranslationSettingsService.isAutoTranslateEnabled(feedId);
+  bool automationEnabled(FeedAutomation automation) {
+    automation.version.value;
+    return automation.isEnabled(filterFeedId ?? '');
   }
+
+  Future<void> toggleAutomation(FeedAutomation automation) =>
+      automation.toggle(filterFeedId ?? '');
 
   void refreshSilentStatus() {
     final feedId = filterFeedId;
@@ -250,16 +232,6 @@ class FeedDetailController extends GetxController {
       return;
     }
     isSilentEnabled.value = FeedSilentSettingsService.isSilent(feedId);
-  }
-
-  void refreshAutoReadabilityStatus() {
-    final feedId = filterFeedId;
-    if (feedId == null || feedId.isEmpty) {
-      isAutoReadabilityEnabled.value = false;
-      return;
-    }
-    isAutoReadabilityEnabled.value =
-        FeedReadabilitySettingsService.isAutoReadabilityEnabled(feedId);
   }
 
   Future<void> loadData() async {
@@ -273,37 +245,20 @@ class FeedDetailController extends GetxController {
 
     unawaited(ReadSyncService.syncPendingReads());
 
-    bool hasInitialContent = false;
-    final local = LocalArticleDbService.readAllArticles()
-        .where(_matchesScope)
-        .toList();
-    if (local.isNotEmpty) {
-      allArticles.value = LocalArticleDbService.mergeReadOverrides(local);
-      _applyFilter();
-      loadingState.value = Success(articles.toList());
-      hasInitialContent = true;
-    } else if (Get.isRegistered<TimelineController>()) {
+    var initial = LocalArticleDbService.readAllArticles().where(_matchesScope);
+    if (initial.isEmpty && Get.isRegistered<TimelineController>()) {
       final timeline = Get.find<TimelineController>();
-      if (timeline.loadingState.value is Success<List<ArticleModel>> &&
-          timeline.allArticles.isNotEmpty) {
-        allArticles.value = timeline.allArticles.where(_matchesScope).toList();
-        _applyFilter();
-        loadingState.value = Success(articles.toList());
-        hasInitialContent = true;
+      if (timeline.loadingState.value is Success<List<ArticleModel>>) {
+        initial = timeline.allArticles.where(_matchesScope);
       }
     }
-
-    final cachedArticles = ContentCacheService.readFeedDetailArticles(
-      _cacheScope,
-    );
-    if (!hasInitialContent && cachedArticles.isNotEmpty) {
-      allArticles.value = LocalArticleDbService.mergeReadOverrides(
-        cachedArticles,
-      );
-      _applyFilter();
-      loadingState.value = Success(articles.toList());
-      hasInitialContent = true;
-    } else if (!hasInitialContent) {
+    if (initial.isEmpty) {
+      initial = ContentCacheService.readFeedDetailArticles(_cacheScope);
+    }
+    final hasInitialContent = initial.isNotEmpty;
+    if (hasInitialContent) {
+      _showArticles(initial);
+    } else {
       loadingState.value = const Loading();
     }
 
@@ -335,62 +290,21 @@ class FeedDetailController extends GetxController {
       _feedsLoaded = true;
     }
 
-    final results = await Future.wait([
-      FeedHttp.collectEntries(view: 0, withContent: true, feedMap: _feedMap),
-      FeedHttp.collectEntries(view: 1, withContent: true, feedMap: _feedMap),
-      FeedHttp.collectAllInboxEntries(limit: 100),
-    ]);
+    final snapshot = await UnreadSnapshot.fetch(_feedMap);
     if (!_isLoadCurrent(generation, accountRevision)) return;
-
-    final unreadResult = results[0];
-    final socialResult = results[1];
-    final inboxResult = results[2];
-
-    if (unreadResult is LoadError<List<ArticleModel>>) {
-      if (!hasInitialContent && cachedArticles.isEmpty) {
-        loadingState.value = unreadResult;
+    if (snapshot.failed) {
+      if (!hasInitialContent) {
+        loadingState.value = snapshot.error;
+      } else {
+        AppFeedback.error('同步未完成', '未读数据拉取失败，已保留本地文章');
       }
       return;
     }
-
-    final unreadData = unreadResult is Success<List<ArticleModel>>
-        ? unreadResult.response
-        : <ArticleModel>[];
-
-    if (socialResult is Success<List<ArticleModel>>) {
-      unreadData.addAll(socialResult.response);
+    if (!snapshot.complete) {
+      AppFeedback.error('同步未完成', '部分未读数据拉取失败，请稍后重试');
     }
-
-    if (inboxResult is Success<List<ArticleModel>>) {
-      unreadData.addAll(inboxResult.response);
-    }
-
-    final filteredUnread = unreadData.where(_matchesScope).toList();
-    final feedsOk = EntrySnapshotCollector.isComplete(unreadResult);
-    final socialOk = EntrySnapshotCollector.isComplete(socialResult);
-    final inboxOk = EntrySnapshotCollector.isComplete(inboxResult);
-
-    _applyUnreadSnapshot(
-      filteredUnread,
-      feedsOk: feedsOk,
-      socialOk: socialOk,
-      inboxOk: inboxOk,
-      snapshotSequences: {
-        'feeds': EntrySnapshotCollector.sequenceOf(unreadResult),
-        'social': EntrySnapshotCollector.sequenceOf(socialResult),
-        'inbox': EntrySnapshotCollector.sequenceOf(inboxResult),
-      },
-    );
-
-    final all = LocalArticleDbService.readAllArticles()
-        .where(_matchesScope)
-        .toList();
-    allArticles.value = LocalArticleDbService.mergeReadOverrides(all);
-    _applyFilter();
-    loadingState.value = Success(articles.toList());
-
-    final unread = allArticles.where((a) => !a.isRead).toList();
-    ContentCacheService.saveFeedDetailArticles(_cacheScope, unread);
+    snapshot.apply(matchesScope: _matchesScope);
+    _reloadScope();
     // 全量同步完成后，强制通知订阅列表做全量重新计数，保证数字一致
     if (Get.isRegistered<SubscriptionsController>()) {
       Get.find<SubscriptionsController>().refreshUnreadCounts();
@@ -398,19 +312,16 @@ class FeedDetailController extends GetxController {
     unawaited(_refreshRecentReadWindow(generation, accountRevision));
   }
 
-  // Removed unused snapshot methods
+  void _showArticles(Iterable<ArticleModel> rows) {
+    allArticles.value = LocalArticleDbService.mergeReadOverrides(rows);
+    _applyFilter();
+    loadingState.value = Success(articles.toList());
+  }
 
-  int get _readSyncWindowDays {
-    final raw = GStorage.setting.get(
-      StorageKeys.readSyncWindowDays,
-      defaultValue: AppConstants.defaultReadSyncWindowDays,
-    );
-    if (raw is int && raw > 0) return raw;
-    if (raw is String) {
-      final parsed = int.tryParse(raw);
-      if (parsed != null && parsed > 0) return parsed;
-    }
-    return AppConstants.defaultReadSyncWindowDays;
+  void _reloadScope() {
+    _showArticles(LocalArticleDbService.readAllArticles().where(_matchesScope));
+    final unread = allArticles.where((a) => !a.isRead).toList();
+    ContentCacheService.saveFeedDetailArticles(_cacheScope, unread);
   }
 
   bool _matchesScope(ArticleModel article) {
@@ -418,7 +329,7 @@ class FeedDetailController extends GetxController {
       return article.feedId == filterFeedId;
     }
     if (filterCategory != null) {
-      return article.subscriptionCategory == filterCategory;
+      return article.displayCategory == filterCategory;
     }
     if (filterView != null) {
       return article.category == SourceTaxonomy.viewKeyFromInt(filterView);
@@ -426,143 +337,27 @@ class FeedDetailController extends GetxController {
     return true;
   }
 
-  void _applyUnreadSnapshot(
-    List<ArticleModel> unreadData, {
-    bool feedsOk = true,
-    bool socialOk = true,
-    bool inboxOk = true,
-    Map<String, int?> snapshotSequences = const {},
-  }) {
-    final unreadIds = unreadData.map((a) => a.entryId).toSet();
-    final localArticles = LocalArticleDbService.readAllArticles()
-        .where(_matchesScope)
-        .toList();
-
-    for (final local in localArticles) {
-      if (unreadIds.contains(local.entryId)) continue;
-
-      // 按文章类型独立判定：对应 API 失败则跳过，不误标记
-      if (local.category == 'inbox' && !inboxOk) continue;
-      if (local.category == 'social' && !socialOk) continue;
-      if (!feedsOk && local.category != 'inbox' && local.category != 'social') {
-        continue;
-      }
-
-      final shouldInferRead =
-          LocalArticleDbService.reconcileUnreadSnapshotEntry(
-            local.entryId,
-            appearsUnread: false,
+  Future<void> _refreshRecentReadWindow(int generation, int accountRevision) =>
+      _readWindowLock.synchronized(() async {
+        // Only the latest refresh still needs a backfill when the lock opens.
+        if (!_isLoadCurrent(generation, accountRevision) ||
+            !AccountService.instance.isLoggedIn.value) {
+          return;
+        }
+        final read = await RecentReadWindow.fetch(
+          _feedMap,
+          matchesScope: _matchesScope,
+        );
+        if (!_isLoadCurrent(generation, accountRevision)) return;
+        if (read.articles.isNotEmpty) {
+          LocalArticleDbService.upsertMany(
+            read.articles,
+            defaultReadState: true,
           );
-      if (!shouldInferRead) {
-        continue;
-      }
-      // 只更新本地缓存，不创建 readStatus 覆盖（系统推断，非用户操作）
-      LocalArticleDbService.setReadState(
-        local.entryId,
-        true,
-        source: ReadStateChangeSource.syncInference,
-        snapshotSequence:
-            snapshotSequences[local.category == 'inbox'
-                ? 'inbox'
-                : local.category == 'social'
-                ? 'social'
-                : 'feeds'],
-      );
-    }
-
-    for (final article in unreadData) {
-      LocalArticleDbService.reconcileUnreadSnapshotEntry(
-        article.entryId,
-        appearsUnread: true,
-      );
-    }
-
-    // 未读请求可能早于 mark-read 请求发出，返回的仍是旧快照。
-    // 本地已读覆盖必须保留到某次成功快照明确不再包含该文章。
-    LocalArticleDbService.upsertMany(unreadData, defaultReadState: false);
-    AutoReadabilityWorker.enqueueMany(unreadData);
-  }
-
-  Future<void> _refreshRecentReadWindow(
-    int generation,
-    int accountRevision,
-  ) async {
-    if (_isRefreshingRecentRead || !AccountService.instance.isLoggedIn.value) {
-      return;
-    }
-    _isRefreshingRecentRead = true;
-    try {
-      final windowStart = DateTime.now().subtract(
-        Duration(days: _readSyncWindowDays),
-      );
-      final readResults = await Future.wait([
-        FeedHttp.getEntries(
-          view: 0,
-          read: true,
-          limit: 200,
-          withContent: true,
-          feedMap: _feedMap,
-        ),
-        FeedHttp.getEntries(
-          view: 1,
-          read: true,
-          limit: 200,
-          withContent: true,
-          feedMap: _feedMap,
-        ),
-      ]);
-      if (!_isLoadCurrent(generation, accountRevision)) return;
-
-      final feedsReadResult = readResults[0];
-      final socialReadResult = readResults[1];
-
-      final readData = <ArticleModel>[];
-      if (feedsReadResult is Success<List<ArticleModel>>) {
-        readData.addAll(feedsReadResult.response);
-      }
-      if (socialReadResult is Success<List<ArticleModel>>) {
-        readData.addAll(socialReadResult.response);
-      }
-
-      // 本地按窗口过滤（不依赖 API 的 publishedAfter 参数语义）
-      final windowedReadData = readData.where((a) {
-        final pub = DateTime.tryParse(a.publishedAt);
-        return pub != null && pub.isAfter(windowStart);
-      }).toList();
-
-      final scopedReadData = windowedReadData.where(_matchesScope).toList();
-      if (scopedReadData.isEmpty) {
-        AppFeedback.info('已同步已读', '最近$_readSyncWindowDays天没有新增已读文章');
-        return;
-      }
-
-      LocalArticleDbService.upsertMany(scopedReadData, defaultReadState: true);
-      final all = LocalArticleDbService.readAllArticles()
-          .where(_matchesScope)
-          .toList();
-      allArticles.value = LocalArticleDbService.mergeReadOverrides(all);
-      _applyFilter();
-      loadingState.value = Success(articles.toList());
-
-      final unread = allArticles.where((a) => !a.isRead).toList();
-      ContentCacheService.saveFeedDetailArticles(_cacheScope, unread);
-
-      final earliest = scopedReadData
-          .map((article) => DateTime.tryParse(article.publishedAt))
-          .whereType<DateTime>()
-          .toList();
-      if (earliest.isNotEmpty) {
-        earliest.sort();
-        final timeText = DateFormat('MM-dd HH:mm')
-            .format(earliest.first.toLocal());
-        AppFeedback.success('已同步已读', '最早文章：$timeText');
-      } else {
-        AppFeedback.success('已同步已读', '最近$_readSyncWindowDays天已同步完成');
-      }
-    } finally {
-      _isRefreshingRecentRead = false;
-    }
-  }
+          _reloadScope();
+        }
+        read.showFeedback();
+      });
 }
 
 /// Feed 详情页 (沉浸式重构版)
@@ -581,7 +376,7 @@ class FeedDetailPage extends StatelessWidget {
               controller.feedImage)
         : null;
 
-    if (Platform.isMacOS) {
+    if (Theme.of(context).platform == TargetPlatform.macOS) {
       return _buildMacOSLayout(context, controller, cs, safeImageUrl);
     }
 
@@ -612,14 +407,8 @@ class FeedDetailPage extends StatelessWidget {
                     ),
                   ),
                   Obx(() {
-                    final unread = controller.articles
-                        .where((article) => !article.isRead)
-                        .length;
-                    final total = controller.articles.length;
                     return Text(
-                      unread > 0
-                          ? '$unread 篇未读 · $total 篇当前列表'
-                          : '$total 篇当前列表',
+                      articleListSubtitle(controller.articles),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -637,10 +426,8 @@ class FeedDetailPage extends StatelessWidget {
           Obx(
             () => MobileArticleRangeButton(
               unreadOnly: controller.readFilter.value == 0,
-              onChanged: (unreadOnly) => controller.setReadFilter(
-                unreadOnly ? 0 : 1,
-                clearSelection: true,
-              ),
+              onChanged: (unreadOnly) =>
+                  controller.setReadFilter(unreadOnly ? 0 : 1),
             ),
           ),
           if (controller.filterFeedId != null) ...[
@@ -688,14 +475,6 @@ class FeedDetailPage extends StatelessWidget {
                           onRetry: controller.loadData,
                         ),
                       ),
-                      Success(:final response) when response.isEmpty =>
-                        SliverFillRemaining(
-                          hasScrollBody: false,
-                          child: _EmptyView(
-                            onRetry: controller.loadData,
-                            readFilter: controller.readFilter.value,
-                          ),
-                        ),
                       Success() => Obx(() {
                         final list = controller.articles;
                         if (list.isEmpty) {
@@ -720,17 +499,10 @@ class FeedDetailPage extends StatelessWidget {
                               final article = list[index];
                               return ArticleCard(
                                 article: article,
-                                showFeedTitle: true,
-                                onTap: () {
-                                  Get.toNamed(
-                                    Routes.article,
-                                    arguments: {
-                                      'article': article,
-                                      'sequence': controller.articles.toList(),
-                                      'index': index,
-                                    },
-                                  );
-                                },
+                                onTap: () => openArticleFromList(
+                                  article,
+                                  controller.articles,
+                                ),
                               );
                             },
                           ),
@@ -864,14 +636,8 @@ class _MacFeedHeader extends StatelessWidget {
                     ),
                     const SizedBox(height: 3),
                     Obx(() {
-                      final unread = controller.articles
-                          .where((a) => !a.isRead)
-                          .length;
-                      final total = controller.articles.length;
                       return Text(
-                        unread > 0
-                            ? '$unread 篇未读 · $total 篇当前列表'
-                            : '$total 篇当前列表',
+                        articleListSubtitle(controller.articles),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -893,34 +659,30 @@ class _MacFeedHeader extends StatelessWidget {
             ),
             if (controller.filterFeedId != null)
               Obx(() {
-                final isEnabled = controller.isAutoReadabilityEnabled.value;
+                final isEnabled = controller.automationEnabled(
+                  FeedAutomation.readability,
+                );
                 return AppGlassIconButton(
                   icon: isEnabled ? Icons.article : Icons.article_outlined,
                   tooltip: isEnabled ? '自动拉取全文已开启' : '自动拉取全文',
                   selected: isEnabled,
                   useOwnLayer: false,
-                  onPressed: () async {
-                    await FeedReadabilitySettingsService.toggleAutoReadability(
-                      controller.filterFeedId ?? '',
-                    );
-                    controller.refreshAutoReadabilityStatus();
-                  },
+                  onPressed: () =>
+                      controller.toggleAutomation(FeedAutomation.readability),
                 );
               }),
             if (controller.filterFeedId != null)
               Obx(() {
-                final isEnabled = controller.isAutoTranslateEnabled.value;
+                final isEnabled = controller.automationEnabled(
+                  FeedAutomation.translation,
+                );
                 return AppGlassIconButton(
                   icon: isEnabled ? Icons.translate : Icons.translate_outlined,
                   tooltip: isEnabled ? '自动翻译已开启' : '自动翻译',
                   selected: isEnabled,
                   useOwnLayer: false,
-                  onPressed: () async {
-                    await FeedTranslationSettingsService.toggleAutoTranslate(
-                      controller.filterFeedId ?? '',
-                    );
-                    controller.refreshAutoTranslateStatus();
-                  },
+                  onPressed: () =>
+                      controller.toggleAutomation(FeedAutomation.translation),
                 );
               }),
             if (controller.filterFeedId != null)
@@ -994,7 +756,7 @@ class _MacFeedReadFilterToggleState extends State<_MacFeedReadFilterToggle> {
 
   void _setFilter(int filter) {
     _visualFilter = filter;
-    widget.controller.setReadFilter(filter, clearSelection: true);
+    widget.controller.setReadFilter(filter);
     Future.delayed(const Duration(milliseconds: 260), () {
       if (!mounted) return;
       setState(() => _visualFilter = null);
@@ -1075,13 +837,9 @@ class _MobileFeedSettingsSheet extends StatelessWidget {
               icon: Icons.chrome_reader_mode_outlined,
               title: '自动拉取全文',
               subtitle: '下次同步时对当前订阅源应用',
-              value: controller.isAutoReadabilityEnabled.value,
-              onChanged: () async {
-                await FeedReadabilitySettingsService.toggleAutoReadability(
-                  controller.filterFeedId ?? '',
-                );
-                controller.refreshAutoReadabilityStatus();
-              },
+              value: controller.automationEnabled(FeedAutomation.readability),
+              onChanged: () =>
+                  controller.toggleAutomation(FeedAutomation.readability),
             ),
           ),
           Obx(
@@ -1089,13 +847,9 @@ class _MobileFeedSettingsSheet extends StatelessWidget {
               icon: Icons.translate_rounded,
               title: '自动翻译',
               subtitle: '仅对当前订阅源生效',
-              value: controller.isAutoTranslateEnabled.value,
-              onChanged: () async {
-                await FeedTranslationSettingsService.toggleAutoTranslate(
-                  controller.filterFeedId ?? '',
-                );
-                controller.refreshAutoTranslateStatus();
-              },
+              value: controller.automationEnabled(FeedAutomation.translation),
+              onChanged: () =>
+                  controller.toggleAutomation(FeedAutomation.translation),
             ),
           ),
           Obx(() {
@@ -1248,7 +1002,6 @@ class _MacFeedArticleList extends StatelessWidget {
                     () => GlobalKey(),
                   ),
                   article: article,
-                  showFeedTitle: true,
                   isSelected:
                       controller.selectedArticle.value?.entryId ==
                       article.entryId,
@@ -1262,8 +1015,6 @@ class _MacFeedArticleList extends StatelessWidget {
     });
   }
 }
-
-// ─── 优雅的局部状态视图 ───
 
 class _FeedDetailSkeleton extends StatelessWidget {
   const _FeedDetailSkeleton();
@@ -1287,51 +1038,22 @@ class _FeedDetailSkeleton extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Container(
-                  width: double.infinity,
-                  height: 18,
-                  decoration: BoxDecoration(
-                    color: Theme.of(context)
-                        .colorScheme
-                        .surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                ),
+                const ArticleSkeletonBlock(width: double.infinity, height: 18),
                 const SizedBox(height: 10),
-                Container(
-                  width: MediaQuery.of(context).size.width * 0.6,
+                ArticleSkeletonBlock(
+                  width: MediaQuery.sizeOf(context).width * 0.6,
                   height: 18,
-                  decoration: BoxDecoration(
-                    color: Theme.of(context)
-                        .colorScheme
-                        .surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
                 ),
                 const SizedBox(height: 20),
                 Row(
                   children: [
-                    Container(
+                    const ArticleSkeletonBlock(
                       width: 48,
                       height: 20,
-                      decoration: BoxDecoration(
-                        color: Theme.of(context)
-                            .colorScheme
-                            .surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
+                      borderRadius: 10,
                     ),
                     const Spacer(),
-                    Container(
-                      width: 64,
-                      height: 14,
-                      decoration: BoxDecoration(
-                        color: Theme.of(context)
-                            .colorScheme
-                            .surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                    ),
+                    const ArticleSkeletonBlock(width: 64, height: 14),
                   ],
                 ),
               ],
@@ -1414,7 +1136,7 @@ class _EmptyView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (Platform.isMacOS) {
+    if (Theme.of(context).platform == TargetPlatform.macOS) {
       final isUnread = readFilter == 0;
       return MacEmptyPlaceholder(
         icon: isUnread ? Icons.done_all_rounded : Icons.inbox_outlined,

@@ -76,13 +76,11 @@ void main() {
   test('记录标为已读与恢复未读', () async {
     final article = _article();
     AnalysisEventLedger.recordReadStateChange(
-      entryId: article.entryId,
       isRead: true,
       before: article,
       source: ReadStateChangeSource.user,
     );
     AnalysisEventLedger.recordReadStateChange(
-      entryId: article.entryId,
       isRead: false,
       before: article,
       source: ReadStateChangeSource.syncInference,

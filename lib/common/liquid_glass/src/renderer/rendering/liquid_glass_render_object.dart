@@ -2,11 +2,13 @@ import 'dart:collection';
 import 'dart:math';
 import 'dart:ui' as ui;
 import 'dart:ui';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_shaders/flutter_shaders.dart';
 import 'package:meta/meta.dart';
+
 import '../liquid_glass_renderer.dart';
 import '../internal/render_liquid_glass_geometry.dart';
 import '../internal/snap_rect_to_pixels.dart';
@@ -16,15 +18,12 @@ import '../logging.dart';
 /// render them to the screen with the liquid glass effect.
 abstract class LiquidGlassRenderObject extends RenderProxyBox {
   LiquidGlassRenderObject({
-    required GeometryRenderLink link,
+    required this._link,
     required this.renderShader,
     required LiquidGlassSettings settings,
-    required double devicePixelRatio,
-    BackdropKey? backdropKey,
+    required this._devicePixelRatio,
+    this._backdropKey,
   }) : _settings = settings,
-       _devicePixelRatio = devicePixelRatio,
-       _backdropKey = backdropKey,
-       _link = link,
        _cachedLightDir = Offset(
          cos(settings.lightAngle),
          -sin(settings.lightAngle),
@@ -42,7 +41,7 @@ abstract class LiquidGlassRenderObject extends RenderProxyBox {
   /// The size that the geometry texture should have.
   Size get desiredMatteSize;
   Matrix4 get matteTransform;
-  late GeometryRenderLink _link;
+  GeometryRenderLink _link;
   GeometryRenderLink get link => _link;
   set link(GeometryRenderLink value) {
     if (_link == value) return;
@@ -99,17 +98,6 @@ abstract class LiquidGlassRenderObject extends RenderProxyBox {
   Rect _geometryLocalBounds = Rect.zero;
   @protected
   Rect get geometryLocalBounds => _geometryLocalBounds;
-  @override
-  @mustCallSuper
-  void attach(PipelineOwner owner) {
-    super.attach(owner);
-  }
-
-  @override
-  @mustCallSuper
-  void detach() {
-    super.detach();
-  }
 
   @override
   void layout(Constraints constraints, {bool parentUsesSize = false}) {
@@ -193,7 +181,6 @@ abstract class LiquidGlassRenderObject extends RenderProxyBox {
       return;
     }
     if (needsGeometryUpdate || _geometryImage == null || link._dirty) {
-      link.updateAllGeometries();
       link._dirty = false;
       needsGeometryUpdate = false;
       // Synchronous rasterization (toImageSync) eliminates 1-frame jitter
@@ -219,10 +206,6 @@ abstract class LiquidGlassRenderObject extends RenderProxyBox {
       );
     } else {
       if (_geometryImage case final geometryImage?) {
-        // Map the texture to exactly the bounds it was originally built for
-        // (_geometryLocalBounds) rather than the newly expanding current frame
-        // bounds (_paintBounds).
-        //
         // Map the texture to exactly the bounds it was originally built for
         // (_geometryLocalBounds) rather than the newly expanding current frame
         // bounds (_paintBounds).
@@ -420,11 +403,6 @@ class GeometryRenderLink {
   UnmodifiableListView<RenderLiquidGlassGeometry> get shapes =>
       UnmodifiableListView(_shapeGeometries);
   bool _dirty = false;
-  void updateAllGeometries() {
-    for (final renderObject in _shapeGeometries) {
-      renderObject.maybeRebuildGeometry();
-    }
-  }
 
   void registerGeometry(RenderLiquidGlassGeometry renderObject) {
     _dirty = true;

@@ -9,6 +9,7 @@
 ```bash
 npm ci
 npm run typecheck
+npm test
 npm run build
 ```
 
@@ -38,6 +39,8 @@ CSS 由 Vite 内联进经典 IIFE 脚本，不再生成独立 CSS 文件。`inde
   拒绝。
 - Dart 代理只允许明确的 YouTube/GoogleVideo HTTPS 域名，媒体响应保持流式
   转发。
-- VOD 的 SABR 加载失败时，先在同一个 Shaka 控件内尝试普通自适应 DASH；
-  两条自定义链都失败、直播失败或超时后，Flutter 才回退到现有 YouTube
-  官方 iframe 播放器。
+- YouTube 普通点播在同一个 Shaka 控件内依次尝试 WEB_EMBEDDED 自适应
+  DASH、SABR 和 MWEB 自适应 DASH。MWEB 需要有效的 GVS token。
+  直播和直播回放（PostLiveDVR）直接使用官方 DASH 或 HLS 清单。
+  点播各阶段均失败、直播或回放加载失败，或启动超时时，Flutter 回退到
+  YouTube 官方 iframe 播放器。

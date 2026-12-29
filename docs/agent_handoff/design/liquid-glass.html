@@ -90,6 +90,7 @@ macOS 原生侧边栏玻璃：
 
 - 大量时间线卡片上的重型玻璃曾造成 macOS 性能回归。
 - 侧边栏未读标签、设置页、任务中心已经简化，以降低渲染成本。
+- `pubspec.yaml` 注册轻量、混合几何和最终渲染三个着色器。macOS 启动只预热 `lightweight_glass.frag`。多个控件同时冷加载时共享一次准备过程，加载成功后仍挂载的控件各自重建。调整着色器参数时须同步 Dart 侧的 uniform 写入顺序。
 
 参考工程使用方式：
 
@@ -111,6 +112,7 @@ macOS 原生侧边栏玻璃：
 玻璃控制色：
 
 - `AppGlassControlPalette` 是当前玻璃按钮/控件颜色状态的集中入口。
+- `AppGlassButtonInteraction` 统一处理按钮悬停和按压，禁用后清除状态。系统启用减少动态效果时，形变控制器直接到达目标，关闭时仍完成控件交接。
 - 第一阶段只把散落的 hover、pressed、active、border、disabled 色值收敛到 palette，刻意保持原视觉体感基本不变。
 - `AppGlassRoundControlChrome` 是固定 `34px` 圆形工具按钮的共享外壳。文章右上角普通按钮、时间线范围/排序按钮和同步按钮应复用它，而不是各自手写 `AppGlassSurface`。
 - `AppGlassMorphSelectionButton<T>` 是低选项数量 header 选择器的共享实现：闭合时复用圆形 control chrome，展开时保持右上角锚点并使用统一的弹性 morph、选项 hover/press、关闭按钮和点击外部收回。当前排序和文章范围共用它；选项很多或需要滚动时仍使用常规菜单，不要无限扩展该组件。

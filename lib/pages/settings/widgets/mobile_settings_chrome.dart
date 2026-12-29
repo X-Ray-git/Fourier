@@ -153,6 +153,7 @@ class MobileSettingsSelectField<T> extends StatelessWidget {
   final String Function(T value) labelFor;
   final String label;
   final String? helper;
+  final bool allowReselect;
   final ValueChanged<T> onChanged;
 
   const MobileSettingsSelectField({
@@ -162,6 +163,7 @@ class MobileSettingsSelectField<T> extends StatelessWidget {
     required this.labelFor,
     required this.label,
     this.helper,
+    this.allowReselect = false,
     required this.onChanged,
   });
 
@@ -273,7 +275,11 @@ class MobileSettingsSelectField<T> extends StatelessWidget {
         );
       },
     );
-    if (selected != null && selected != value) onChanged(selected);
+    if (context.mounted &&
+        selected != null &&
+        (allowReselect || selected != value)) {
+      onChanged(selected);
+    }
   }
 
   @override

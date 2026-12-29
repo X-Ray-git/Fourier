@@ -53,5 +53,10 @@
     return '../'.repeat(depth) + target;
   }
 
-  return { slugify: slugify, unescapeScriptClose: unescapeScriptClose, normalizeRel: normalizeRel, relFromDir: relFromDir };
+  // 导航和搜索共用同一套路径，首页位于仓库根目录。
+  function pageHref(entry, wikiBase, repoRoot) {
+    return (entry.home ? repoRoot : wikiBase) + '/' + entry.path;
+  }
+
+  return { slugify, unescapeScriptClose, normalizeRel, relFromDir, pageHref };
 });

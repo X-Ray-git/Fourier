@@ -2,6 +2,8 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fourier/models/article.dart';
 import 'package:fourier/services/article_filter_service.dart';
+import 'package:fourier/services/account_session_guard.dart';
+import 'package:fourier/services/llm_failure_policy.dart';
 import 'package:fourier/services/auto_filter_worker.dart';
 import 'package:fourier/services/classification_updates.dart';
 import 'package:fourier/services/article_state_notifier.dart';
@@ -11,6 +13,7 @@ import 'package:fourier/services/llm_usage_ledger.dart';
 import 'package:fourier/utils/storage.dart';
 
 import 'support/hive_test_helper.dart';
+import 'support/llm_response.dart';
 import 'support/visual_image_test_helper.dart';
 
 ArticleModel _article() => ArticleModel(
@@ -35,34 +38,12 @@ ArticleModel _imageArticle() => ArticleModel(
 
 Response<dynamic> _successResponse([
   String content = '{"should_reject":false,"reason":"内容正常"}',
-]) => Response<dynamic>(
-  requestOptions: RequestOptions(path: '/chat/completions'),
-  statusCode: 200,
-  data: {
-    'choices': [
-      {
-        'message': {'content': content},
-      },
-    ],
-  },
-);
+]) => llmSuccess(content);
 
 DioException _requestFailure() => DioException(
   requestOptions: RequestOptions(path: '/chat/completions'),
   type: DioExceptionType.connectionError,
   message: 'temporary failure',
-);
-
-DioException _contentRiskFailure() => DioException(
-  requestOptions: RequestOptions(path: '/chat/completions'),
-  response: Response<dynamic>(
-    requestOptions: RequestOptions(path: '/chat/completions'),
-    statusCode: 400,
-    data: {
-      'error': {'message': 'Content Exists Risk'},
-    },
-  ),
-  type: DioExceptionType.badResponse,
 );
 
 void main() {
@@ -192,7 +173,7 @@ void main() {
     var attempts = 0;
     ArticleFilterService.debugPostOverride = (_, {data, options}) async {
       attempts++;
-      throw _contentRiskFailure();
+      throw llmContentRiskFailure();
     };
 
     await expectLater(
@@ -314,6 +295,62 @@ void main() {
       expect(result.reason, '视觉证据推翻文本判断');
     },
   );
+
+  test('视觉拒绝即使有剩余重试也会记录保守保留结果，不阻断后续过滤', () async {
+    final article = _imageArticle();
+    await GStorage.articleDb.put(article.entryId, article.toJson());
+    var attempts = 0;
+    ArticleFilterService.debugPostOverride = (_, {data, options}) async {
+      if (++attempts == 1) {
+        return _successResponse(
+          '{"needs_visual_context":true,"should_reject":true,"reason":"文字不足"}',
+        );
+      }
+      throw llmContentRiskFailure();
+    };
+    final delivered = ClassificationUpdates.batches.first;
+    addTearDown(AutoFilterWorker.cancelProcessing);
+    AutoFilterWorker.enqueue(article);
+    final batch = await delivered.timeout(const Duration(seconds: 3));
+    final row = batch.rows[article.entryId]!;
+    expect(attempts, 2);
+    expect(row.filterReviewed, isTrue);
+    expect(row.isRejectedByAi, isFalse);
+    expect(
+      LlmAutoRetryBlockService.isBlocked(LlmTaskType.filter, article.entryId),
+      isFalse,
+    );
+  });
+
+  test('换号后旧文本请求遭拒绝，不得阻断新账号同 ID 的过滤', () async {
+    final article = _article();
+    var attempts = 0;
+    ArticleFilterService.debugPostOverride = (_, {data, options}) async {
+      attempts++;
+      AccountSessionGuard.beginAccountChange();
+      await GStorage.localCache.clear();
+      AccountSessionGuard.finishAccountChange();
+      throw llmContentRiskFailure();
+    };
+    await expectLater(
+      ArticleFilterService.filterArticle(article, automatic: true),
+      throwsA(isA<DioException>()),
+    );
+    expect(attempts, 1);
+    expect(
+      LlmAutoRetryBlockService.isBlocked(LlmTaskType.filter, article.entryId),
+      isFalse,
+    );
+    ArticleFilterService.debugPostOverride = (_, {data, options}) async =>
+        _successResponse();
+    expect(
+      (await ArticleFilterService.filterArticle(
+        article,
+        automatic: true,
+      )).reason,
+      '内容正常',
+    );
+  });
 
   test('vision failure conservatively keeps the article', () async {
     await GStorage.setting.put('auto_retry_max_count', 0);

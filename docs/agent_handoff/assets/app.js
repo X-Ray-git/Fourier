@@ -22,10 +22,12 @@
   /* ── 导航 ─────────────────────────────────────── */
 
   function currentPagePath() {
-    var pathname = location.pathname;
-    var base = pathname.split('/').filter(Boolean).pop() || 'index.html';
-    var wikiPath = pathname.split('/docs/agent_handoff/');
+    var wikiPath = location.pathname.split('/docs/agent_handoff/');
     return wikiPath.length === 2 ? wikiPath[1] : 'index.html';
+  }
+
+  function pageHref(entry) {
+    return window.WikiCommon.pageHref(entry, wikiBase, repoRoot);
   }
 
   function renderNav() {
@@ -42,7 +44,7 @@
       group.items.forEach(function (item) {
         var a = document.createElement('a');
         a.className = 'nav-item' + (item.sub ? ' nav-sub' : '');
-        a.href = (item.home ? repoRoot + '/' : wikiBase + '/') + item.path;
+        a.href = pageHref(item);
         a.textContent = item.title;
         if (item.path === current) {
           a.classList.add('nav-current');
@@ -133,65 +135,50 @@
     return 'auto';
   }
 
-  function applyTheme(t) {
+  function applyTheme(btn, t) {
     var resolved = t === 'auto' ? (systemDark() ? 'dark' : 'light') : t;
     document.documentElement.setAttribute('data-theme', resolved);
+    btn.setAttribute('data-mode', t);
+    btn.title = '切换明暗主题（当前' + { auto: '跟随系统', light: '浅色', dark: '深色' }[t] + '）';
+    btn.setAttribute('aria-label', btn.title);
     try { localStorage.setItem(THEME_KEY, t); } catch (e) { /* 忽略 */ }
-    var sun = $('.theme-icon-sun'), moon = $('.theme-icon-moon'), auto = $('.theme-icon-auto');
-    if (sun) sun.style.display = t === 'light' ? '' : 'none';
-    if (moon) moon.style.display = t === 'dark' ? '' : 'none';
-    if (auto) auto.style.display = t === 'auto' ? '' : 'none';
   }
 
   function initTheme() {
     var btn = $('#theme-toggle');
     if (!btn) return;
-    applyTheme(readTheme());
-    btn.addEventListener('click', function (e) {
+    applyTheme(btn, readTheme());
+    btn.addEventListener('click', function () {
       var order = ['auto', 'light', 'dark'];
-      var next = order[(order.indexOf(readTheme()) + 1) % order.length];
-      btn.classList.add('icons-swap');
-      setTimeout(function () { btn.classList.remove('icons-swap'); }, 220);
-      var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      if (!reduced && document.startViewTransition) {
+      var next = order[(order.indexOf(btn.getAttribute('data-mode')) + 1) % order.length];
+      var animate = !reducedMotion() && !document.documentElement.classList.contains('no-anim');
+      if (animate) {
+        btn.classList.add('icons-swap');
+        setTimeout(function () { btn.classList.remove('icons-swap'); }, 220);
+      }
+      if (animate && document.startViewTransition) {
         var rect = btn.getBoundingClientRect();
         document.documentElement.style.setProperty('--vt-x', Math.round(rect.left + rect.width / 2) + 'px');
         document.documentElement.style.setProperty('--vt-y', Math.round(rect.top + rect.height / 2) + 'px');
-        document.startViewTransition(function () { applyTheme(next); });
+        document.startViewTransition(function () { applyTheme(btn, next); });
       } else {
-        applyTheme(next);
+        applyTheme(btn, next);
       }
     });
     // 跟随系统主题变化（仅 auto 模式）
     if (window.matchMedia) {
       window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () {
-        if (readTheme() === 'auto') applyTheme('auto');
+        if (btn.getAttribute('data-mode') === 'auto') applyTheme(btn, 'auto');
       });
     }
   }
-
-  /* ── 缓动库（移植自 huashu-design animations.jsx）── */
-
-  var EASING = {
-    expoOut: function (t) { return t === 1 ? 1 : 1 - Math.pow(2, -10 * t); },
-    overshoot: function (t) {
-      var c1 = 1.70158, c3 = c1 + 1;
-      return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
-    },
-    anticipation: function (t) {
-      if (t < 0.2) return -0.3 * (t / 0.2) * (t / 0.2);
-      var a = (t - 0.2) / 0.8;
-      return -0.012 + 1.012 * a * a * (3 - 2 * a);
-    },
-    easeOutCubic: function (t) { return 1 - Math.pow(1 - t, 3); },
-  };
 
   /* ── 搜索与命令面板共用工具 ───────────────────── */
 
   function norm(s) { return (s || '').toLowerCase(); }
 
   // 轻量模糊匹配（CJK 友好，无第三方依赖）：
-  // 精确包含得满分；否则拆成英文词 + 单个汉字，要求全部命中并按顺序性加权
+  // 精确包含得满分；否则按英文词和汉字的命中比例计分，全部顺序命中时加权。
   function fuzzyScore(text, q) {
     var tl = norm(text);
     if (tl.indexOf(q) !== -1) return 1;
@@ -212,23 +199,29 @@
     return ordered ? 0.5 * cov + 0.4 : 0.3 * cov;
   }
 
+  function scoreEntry(entry, q) {
+    var s = 100 * fuzzyScore(entry.title, q);
+    entry.headings.forEach(function (h) { s += 30 * fuzzyScore(h.text, q); });
+    return s + 10 * fuzzyScore(entry.text, q);
+  }
+
+  function rankedPages(q, limit) {
+    return (window.WIKI_SEARCH_INDEX || [])
+      .map(function (e) { return { e: e, s: scoreEntry(e, q) }; })
+      .filter(function (r) { return r.s > 0; })
+      .sort(function (a, b) { return b.s - a.s; })
+      .slice(0, limit);
+  }
+
   /* ── 搜索 ─────────────────────────────────────── */
 
   function initSearch() {
     var input = $('#wiki-search-input');
     var panel = $('#search-results');
     if (!input || !panel) return;
-    var index = (typeof window.WIKI_SEARCH_INDEX !== 'undefined') ? window.WIKI_SEARCH_INDEX : [];
     var active = -1;
     var items = [];
-
-    function score(entry, q) {
-      var s = 0;
-      s += 100 * fuzzyScore(entry.title, q);
-      entry.headings.forEach(function (h) { s += 30 * fuzzyScore(h.text, q); });
-      s += 10 * fuzzyScore(entry.text, q);
-      return s;
-    }
+    var hideTimer;
 
     function snippet(entry, q) {
       var ql = norm(q);
@@ -245,11 +238,13 @@
       var pw = Math.min(720, window.innerWidth - 24);
       var originX = Math.max(0, Math.min(pw, ir.left + ir.width / 2 - (window.innerWidth - pw) / 2));
       panel.style.transformOrigin = originX + 'px top';
+      panel.hidden = false;
       panel.classList.add('open');
     }
 
     function hide() {
       panel.classList.remove('open');
+      panel.hidden = true;
     }
 
     function render(q) {
@@ -257,11 +252,7 @@
       active = -1;
       panel.innerHTML = '';
       if (!q) { hide(); return; }
-      var ranked = index
-        .map(function (e) { return { e: e, s: score(e, q) }; })
-        .filter(function (r) { return r.s > 0; })
-        .sort(function (a, b) { return b.s - a.s; })
-        .slice(0, 20);
+      var ranked = rankedPages(q, 20);
       if (!ranked.length) {
         var empty = document.createElement('div');
         empty.className = 'sr-empty';
@@ -270,7 +261,7 @@
       }
       ranked.forEach(function (r) {
         var a = document.createElement('a');
-        a.href = (r.e.home ? repoRoot + '/' : wikiBase + '/') + r.e.path;
+        a.href = pageHref(r.e);
         var t = document.createElement('div');
         t.className = 'sr-title';
         t.textContent = r.e.title;
@@ -303,16 +294,20 @@
 
     input.addEventListener('input', function () { render(input.value.trim()); });
     input.addEventListener('keydown', function (e) {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape') { hide(); input.blur(); return; }
       if (!items.length) return;
       if (e.key === 'ArrowDown') { e.preventDefault(); setActive((active + 1) % items.length); }
-      else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((active - 1 + items.length) % items.length); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(active <= 0 ? items.length - 1 : active - 1); }
       else if (e.key === 'Enter') { if (active >= 0) { e.preventDefault(); location.href = items[active].href; } }
-      else if (e.key === 'Escape') { hide(); input.blur(); }
     });
     input.addEventListener('blur', function () {
-      setTimeout(hide, 150);
+      hideTimer = setTimeout(hide, 150);
     });
-    input.addEventListener('focus', function () { if (input.value.trim()) render(input.value.trim()); });
+    input.addEventListener('focus', function () {
+      clearTimeout(hideTimer);
+      if (input.value.trim()) render(input.value.trim());
+    });
   }
 
   /* ── 移动端导航开关 ───────────────────────────── */
@@ -433,35 +428,41 @@
       btn.className = 'pre-copy';
       btn.textContent = '复制';
       var CK = '<svg class="ck-svg" width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="ck-path" d="M2 6.5 5 9.5 10 3"/></svg>';
-      btn.addEventListener('click', function () {
+      var resetTimer;
+      btn.addEventListener('click', async function () {
         var code = pre.querySelector('code');
         var text = code ? code.textContent : pre.textContent;
-        var done = function () {
-          btn.innerHTML = CK + '已复制';
-          btn.classList.add('copied');
-          setTimeout(function () {
-            btn.textContent = '复制';
-            btn.classList.remove('copied');
-          }, 1500);
-        };
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text); done(); });
-        } else {
-          fallbackCopy(text);
-          done();
-        }
+        var copied = await copyText(text);
+        btn.innerHTML = copied ? CK + '已复制' : '复制失败';
+        btn.classList.toggle('copied', copied);
+        clearTimeout(resetTimer);
+        resetTimer = setTimeout(function () {
+          btn.textContent = '复制';
+          btn.classList.remove('copied');
+        }, 1500);
       });
       pre.appendChild(btn);
     });
-    function fallbackCopy(text) {
+    async function copyText(text) {
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+          return true;
+        }
+      } catch (e) { /* 剪贴板 API 被拒绝时尝试传统复制 */ }
       var ta = document.createElement('textarea');
       ta.value = text;
       ta.style.position = 'fixed';
       ta.style.opacity = '0';
       document.body.appendChild(ta);
-      ta.select();
-      try { document.execCommand('copy'); } catch (e) { }
-      ta.remove();
+      try {
+        ta.select();
+        return document.execCommand('copy') === true;
+      } catch (e) {
+        return false;
+      } finally {
+        ta.remove();
+      }
     }
   }
 
@@ -529,7 +530,18 @@
 
   /* ── 命令面板（Ctrl+K / ?）────────────────────── */
 
-  var CMD_ACTIONS = null;
+  var CMD_ACTIONS = [
+    { title: '切换明暗主题', hint: '点击按钮', run: function () { var b = $('#theme-toggle'); if (b) b.click(); } },
+    { title: '阅读设置（字号/行距/宽度）', run: function () { var b = $('.read-toggle'); if (b) b.click(); } },
+    { title: '返回顶部', hint: 't', run: scrollToTop },
+    { title: '打开 Wiki 首页', run: function () { location.href = repoRoot + '/index.html'; } },
+    { title: '快捷键帮助', hint: '?', keepOpen: true, run: renderCmdHelp },
+  ];
+  var cmdActiveIdx = -1;
+
+  function scrollToTop() {
+    window.scrollTo({ top: 0, behavior: reducedMotion() ? 'auto' : 'smooth' });
+  }
 
   function cmdPaletteEls() {
     var dlg = $('#cmd-palette');
@@ -544,19 +556,6 @@
     return { dlg: dlg, input: $('#cmd-input'), list: $('#cmd-results') };
   }
 
-  function buildCmdActions() {
-    if (CMD_ACTIONS) return CMD_ACTIONS;
-    var self = {
-      theme: { title: '切换明暗主题', hint: '点击按钮', run: function () { var b = $('#theme-toggle'); if (b) b.click(); } },
-      settings: { title: '阅读设置（字号/行距/宽度）', hint: '', run: function () { var b = $('.read-toggle'); if (b) b.click(); } },
-      top: { title: '返回顶部', hint: 't', run: function () { window.scrollTo({ top: 0, behavior: (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) ? 'auto' : 'smooth' }); } },
-      home: { title: '打开 Wiki 首页', hint: '', run: function () { location.href = repoRoot + '/index.html'; } },
-      help: { title: '快捷键帮助', hint: '?', run: function () { renderCmdHelp(); } },
-    };
-    CMD_ACTIONS = [self.theme, self.settings, self.top, self.home, self.help];
-    return CMD_ACTIONS;
-  }
-
   var HELP_ROWS = [
     ['Cmd / Ctrl + K', '打开命令面板'],
     ['/ ', '聚焦搜索'],
@@ -568,66 +567,60 @@
 
   function renderCmdHelp() {
     var els = cmdPaletteEls();
+    cmdActiveIdx = -1;
+    els.input.value = '';
     var h = '<div class="cmd-help">';
     HELP_ROWS.forEach(function (r) {
       h += '<div class="ch-row"><span>' + r[1] + '</span><kbd>' + r[0] + '</kbd></div>';
     });
     h += '</div>';
     els.list.innerHTML = h;
+    els.input.blur();
   }
 
   function renderCmd(query) {
     var els = cmdPaletteEls();
     var q = norm(query);
-    var html = '';
-    var actions = buildCmdActions().filter(function (a) {
+    cmdActiveIdx = -1;
+    els.list.innerHTML = '';
+    function add(parent, tag, cls, text) {
+      var el = document.createElement(tag);
+      if (cls) el.className = cls;
+      el.textContent = text;
+      parent.appendChild(el);
+      return el;
+    }
+    var actions = CMD_ACTIONS.filter(function (a) {
       return !q || fuzzyScore(a.title, q) > 0;
     });
     if (actions.length) {
-      html += '<div class="cmd-group">动作</div>';
-      actions.forEach(function (a, i) {
-        html += '<div class="cmd-item" data-act="' + i + '" tabindex="0">' + a.title +
-          (a.hint ? '<span class="cmd-key">' + a.hint + '</span>' : '') + '</div>';
+      add(els.list, 'div', 'cmd-group', '动作');
+      actions.forEach(function (action) {
+        var item = add(els.list, 'button', 'cmd-item', action.title);
+        item.type = 'button';
+        if (action.hint) add(item, 'span', 'cmd-key', action.hint);
+        item.addEventListener('click', function () {
+          if (!action.keepOpen) els.dlg.close();
+          action.run();
+        });
       });
     }
-    var index = (typeof window.WIKI_SEARCH_INDEX !== 'undefined') ? window.WIKI_SEARCH_INDEX : [];
-    var pages = index
-      .map(function (e) { return { e: e, s: scoreEntry(e, q) }; })
-      .filter(function (r) { return r.s > 0; })
-      .sort(function (a, b) { return b.s - a.s; })
-      .slice(0, 12);
+    var pages = rankedPages(q, 12);
     if (pages.length) {
-      html += '<div class="cmd-group">页面</div>';
+      add(els.list, 'div', 'cmd-group', '页面');
       pages.forEach(function (r) {
-        html += '<a href="' + (r.e.home ? repoRoot + '/' : wikiBase + '/') + r.e.path + '">' +
-          r.e.title + '<span class="cmd-path">' + r.e.path + '</span></a>';
+        var link = add(els.list, 'a', '', r.e.title);
+        link.href = pageHref(r.e);
+        add(link, 'span', 'cmd-path', r.e.path);
       });
     }
     if (!actions.length && !pages.length) {
-      html = '<div class="cmd-empty">没有匹配的页面或命令</div>';
+      add(els.list, 'div', 'cmd-empty', '没有匹配的页面或命令');
     }
-    els.list.innerHTML = html;
-    els.list.querySelectorAll('.cmd-item').forEach(function (el) {
-      el.addEventListener('click', function () {
-        var act = buildCmdActions()[Number(el.getAttribute('data-act'))];
-        if (act) { els.dlg.close(); act.run(); }
-      });
-    });
     els.list.querySelectorAll('a, .cmd-item').forEach(function (el, i) {
       el.addEventListener('mouseenter', function () { setCmdActive(i); });
     });
   }
-
-  function scoreEntry(entry, q) {
-    var s = 0;
-    s += 100 * fuzzyScore(entry.title, q);
-    entry.headings.forEach(function (h) { s += 30 * fuzzyScore(h.text, q); });
-    s += 10 * fuzzyScore(entry.text, q);
-    return s;
-  }
-
-  var cmdActiveIdx = -1;
-  var cmdItems = [];
 
   function setCmdActive(i) {
     var els = cmdPaletteEls();
@@ -644,7 +637,6 @@
     if (!els.dlg.open) els.dlg.showModal();
     if (helpMode) {
       renderCmdHelp();
-      els.input.blur();
     } else {
       els.input.value = '';
       renderCmd('');
@@ -656,17 +648,18 @@
     var els = cmdPaletteEls();
     els.input.addEventListener('input', function () { renderCmd(els.input.value); });
     els.input.addEventListener('keydown', function (e) {
+      if (e.isComposing || e.keyCode === 229) return;
       var items = els.list.querySelectorAll('a, .cmd-item');
       if (!items.length) return;
       if (e.key === 'ArrowDown') { e.preventDefault(); setCmdActive((cmdActiveIdx + 1) % items.length); }
-      else if (e.key === 'ArrowUp') { e.preventDefault(); setCmdActive((cmdActiveIdx - 1 + items.length) % items.length); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); setCmdActive(cmdActiveIdx <= 0 ? items.length - 1 : cmdActiveIdx - 1); }
       else if (e.key === 'Enter') {
         e.preventDefault();
         if (cmdActiveIdx >= 0 && items[cmdActiveIdx]) items[cmdActiveIdx].click();
       }
     });
     els.list.addEventListener('keydown', function (e) {
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter') {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
         els.input.focus();
       }
@@ -694,8 +687,11 @@
     var dlg = $('#read-settings');
     if (dlg) {
       dlg.querySelectorAll('.rs-seg').forEach(function (seg) {
+        var selected = String(s[seg.getAttribute('data-k')]);
         seg.querySelectorAll('button').forEach(function (b) {
-          b.classList.toggle('active', b.getAttribute('data-v') === String(s[b.getAttribute('data-k')]));
+          var active = b.getAttribute('data-v') === selected;
+          b.classList.toggle('active', active);
+          b.setAttribute('aria-pressed', String(active));
         });
       });
     }
@@ -730,16 +726,17 @@
       else dlg.showModal();
     });
 
+    // file:// 禁用存储时也要保留本页已选择的其他选项。
+    var settings = readSettings();
     dlg.addEventListener('click', function (e) {
       var b = e.target.closest('.rs-seg button');
       if (!b) return;
       var seg = b.parentElement;
-      var s = readSettings();
-      s[seg.getAttribute('data-k')] = b.getAttribute('data-v');
-      applySettings(s);
+      settings[seg.getAttribute('data-k')] = b.getAttribute('data-v');
+      applySettings(settings);
     });
 
-    applySettings(readSettings());
+    applySettings(settings);
   }
 
   /* ── 键盘导航 ─────────────────────────────────── */
@@ -769,7 +766,7 @@
     }
     if (idx === -1) idx = 0;
     var next = flat[(idx + delta + flat.length) % flat.length];
-    location.href = (next.home ? repoRoot + '/' : wikiBase + '/') + next.path;
+    location.href = pageHref(next);
   }
 
   function initKeyboardNav() {
@@ -802,7 +799,7 @@
           break;
         case 't': case 'T':
           e.preventDefault();
-          window.scrollTo({ top: 0, behavior: (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) ? 'auto' : 'smooth' });
+          scrollToTop();
           break;
       }
     });

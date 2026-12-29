@@ -17,6 +17,10 @@ class NoOverscrollIndicatorBehavior extends MaterialScrollBehavior {
 
   final double? macosMaxFlingVelocity;
 
+  @override
+  bool shouldNotify(NoOverscrollIndicatorBehavior oldDelegate) =>
+      macosMaxFlingVelocity != oldDelegate.macosMaxFlingVelocity;
+
   static ScrollPhysics applyMacosFlingCap(
     ScrollPhysics physics, {
     double? maxFlingVelocity,
@@ -24,9 +28,8 @@ class NoOverscrollIndicatorBehavior extends MaterialScrollBehavior {
     if (!Platform.isMacOS) {
       return physics;
     }
-    return CappedMacosFlingPhysics(
-      maxFlingVelocity: maxFlingVelocity,
-    ).applyTo(physics);
+    return CappedMacosFlingPhysics(maxFlingVelocity: maxFlingVelocity)
+        .applyTo(physics);
   }
 
   static double get currentMacosMaxFlingVelocity {
@@ -50,25 +53,22 @@ class NoOverscrollIndicatorBehavior extends MaterialScrollBehavior {
     Widget child,
     ScrollableDetails details,
   ) {
-    // 不添加任何平台指示器，直接返回 child
     return child;
   }
 
   @override
   ScrollPhysics getScrollPhysics(BuildContext context) {
-    final physics = super.getScrollPhysics(context);
-    if (!Platform.isMacOS) {
-      return physics;
-    }
-    return applyMacosFlingCap(physics, maxFlingVelocity: macosMaxFlingVelocity);
+    return applyMacosFlingCap(
+      super.getScrollPhysics(context),
+      maxFlingVelocity: macosMaxFlingVelocity,
+    );
   }
 }
 
 /// macOS 触控板 fling 容易在长内容中滑出过远。该 physics 只限制
 /// 松手后的 ballistic/fling 速度，不拦截手指仍在触控板上的滚动 delta。
 class CappedMacosFlingPhysics extends ScrollPhysics {
-  const CappedMacosFlingPhysics({super.parent, double? maxFlingVelocity})
-    : _maxFlingVelocity = maxFlingVelocity;
+  const CappedMacosFlingPhysics({super.parent, this._maxFlingVelocity});
 
   final double? _maxFlingVelocity;
 

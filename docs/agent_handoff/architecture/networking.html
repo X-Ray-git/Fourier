@@ -55,9 +55,9 @@ Folo API：
 - Base URL：`https://api.folo.is`
 - 用户身份认证只依赖 `__Secure-better-auth.session_token` cookie；用户不需要查看、填写或备份 `X-Client-Id`、`X-Session-Id`。后二者是 Folo 客户端协议元数据：Fourier 首次运行时内部生成并持久化 installation-level Client ID，每次进程启动生成新的 Session ID，由 `FoloRequestMetadata` 统一附加。它们不是账号凭据，不进入设置导入导出。
 - 当前接口契约以 2026-08-01 的 Folo 上游提交 `3846c90b67da351b6017cd4fe9d0992b8077224e` 和 `@follow-app/client-sdk 0.3.95` 为审计基线。上游升级后应先核对 SDK 类型与官方调用点，再修改 Fourier，避免根据响应样本猜测字段。
-- `lib/http/init.dart` 中的 `Request` 是只允许访问 `https://api.folo.is` 的认证客户端。interceptor 会拒绝 HTTP、相似域名和任意第三方地址，只有通过域名校验后才注入 Session Cookie。
+- `lib/http/init.dart` 中的 `Request.dio` 在首次访问时初始化，是只允许访问 `https://api.folo.is` 的认证客户端。interceptor 会拒绝 HTTP、相似域名和任意第三方地址，只有通过域名校验后才注入 Session Cookie。
 - 公共文章网页抓取必须使用 `lib/http/public_content_http.dart` 的无认证客户端。严禁为了复用连接池而用 `Request` 获取文章原文，否则会把 Folo Cookie 发送给第三方站点。
-- `/subscriptions` 返回 feed/list/inbox 联合类型；普通订阅目录只解析带 `feeds` 的成员。创建订阅的 `feed/list/unread` 位于响应顶层，不在 `data` 中；取消普通订阅使用 `feedIdList`。分类改名使用 `/categories` 的批量 `feedIdList + category`，不要逐订阅循环更新。
+- `/subscriptions` 返回 feed/list/inbox 联合类型；普通订阅目录只解析带 `feeds` 的成员。`data` 缺失或不是列表时按请求失败处理，保留原目录。空列表是有效快照。创建订阅的 `feed/list/unread` 位于响应顶层，不在 `data` 中；取消普通订阅使用 `feedIdList`。分类改名使用 `/categories` 的批量 `feedIdList + category`，不要逐订阅循环更新。
 - 普通条目与 Inbox 条目的 `read` 都位于列表元素顶层，不在 `entries` 中。Inbox 列表不支持 `withContent`，但支持 `publishedAfter` 分页；恢复未读必须同时传递正确的 `isInbox`。
 - 设置页“测试连接”和保存/导入共用 `/better-auth/get-session` 会话验证，不再单独拼 Cookie 调用订阅接口。
 - macOS 使用 Folo 官方 CLI 同类协议：临时 loopback callback 只绑定 `127.0.0.1` 随机端口；官方网页返回一次性 token 后，应用通过 `/better-auth/one-time-token/apply`（兼容 `/verify`）换取长期 Session Token，再调用 `/better-auth/get-session` 验证。callback 服务等待三分钟后自动关闭，用户取消也必须立即关闭。
@@ -71,7 +71,7 @@ Folo API：
 DeepSeek API：
 
 - Base URL：`https://api.deepseek.com`
-- 用于翻译、摘要和 AI 过滤服务。
+- 翻译、摘要、质量过滤和关系判断复用 `LlmClient`，各任务保留独立的模型、提示词与重试策略。
 - API key 以 `deepseek_api_key` 存在 settings 中。
 
 YouTube 播放：
@@ -81,7 +81,7 @@ YouTube 播放：
   `assets/embed_video_player/`，构建源和锁文件位于
   `tool/embed_video_player_runtime/`。该运行时的 Shaka 控件壳也由
   Bilibili 共用。
-- 运行时页面由进程内 `127.0.0.1` 随机端口提供。路径包含每次进程随机生成的
+- YouTube 在真实 embed 页面注入运行时，媒体代理监听进程内 `127.0.0.1` 随机端口。路径包含每次进程随机生成的
   256-bit 能力令牌；代理只接受 YouTube/GoogleVideo 明确白名单内的 HTTPS
   目标，拒绝用户信息、非 443 端口和相似域名，POST 请求体限制为 2 MiB，
   媒体响应保持流式转发。不要把它改成局域网监听或通用开放代理。

@@ -15,9 +15,6 @@ abstract final class ArticleRelationPromptService {
     return stored;
   }
 
-  // v5 always uses stable IDs, including user-edited prompts.
-  static bool get usesStableInputSchema => true;
-
   /// 只迁移仓库曾发布过的逐字默认值，不猜测或覆盖用户自定义 Prompt。
   static Future<void> migrateLegacyDefaultPrompt() async {
     final stored = GStorage.setting.get(storageKey);

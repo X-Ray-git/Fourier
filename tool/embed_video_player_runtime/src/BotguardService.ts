@@ -33,14 +33,6 @@ export class BotguardService {
     this.challengeLoader = loader;
   }
 
-  async init() {
-    if (this.initializationPromise) {
-      return await this.initializationPromise;
-    }
-
-    return this.setup();
-  }
-
   private async setup() {
     if (this.initializationPromise)
       return await this.initializationPromise;

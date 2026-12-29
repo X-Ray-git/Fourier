@@ -71,8 +71,6 @@ class FoloEmailLoginResult {
 
   final FoloAccountCandidate? candidate;
   final String? twoFactorCookie;
-
-  bool get requiresTwoFactor => twoFactorCookie != null;
 }
 
 abstract interface class FoloLoginSession {
@@ -83,6 +81,14 @@ abstract interface class FoloLoginSession {
   Future<bool> openBrowser();
 
   Future<void> cancel();
+}
+
+Completer<FoloAccountCandidate> _loginResult() {
+  final completer = Completer<FoloAccountCandidate>();
+  // A pending callback or cancellation can precede the dialog's first frame.
+  // A later listener on the original future still receives the result/error.
+  completer.future.ignore();
+  return completer;
 }
 
 abstract final class FoloAuthService {
@@ -129,16 +135,15 @@ abstract final class FoloAuthService {
   }
 
   static Uri androidAuthorizationProxyUri({required String authorizationUrl}) {
-    return Uri.parse(
-      '${ApiConstants.baseUrl}$_expoAuthorizationProxyPath',
-    ).replace(queryParameters: {'authorizationURL': authorizationUrl});
+    return Uri.parse('${ApiConstants.baseUrl}$_expoAuthorizationProxyPath')
+        .replace(queryParameters: {'authorizationURL': authorizationUrl});
   }
 
   static String? sessionTokenFromCookieHeader(String? cookieHeader) {
     if (cookieHeader == null || cookieHeader.isEmpty) return null;
-    return RegExp(
-      r'(?:__Secure-)?better-auth\.session_token=([^;]+)',
-    ).firstMatch(cookieHeader)?.group(1);
+    return RegExp(r'(?:__Secure-)?better-auth\.session_token=([^;]+)')
+        .firstMatch(cookieHeader)
+        ?.group(1);
   }
 
   static List<FoloAuthProvider> authProvidersFromResponse(Object? data) {
@@ -280,14 +285,18 @@ abstract final class FoloAuthService {
     );
     final session = FoloBrowserLoginSession._(
       server,
-      callbackUri: callbackUri,
       loginUri: loginUri,
       timeout: timeout,
     );
-    session._start();
-    final opened = await session.openBrowser();
-    _debugProbe('macOS system browser open result=$opened');
-    return session;
+    try {
+      session._start();
+      final opened = await session.openBrowser();
+      _debugProbe('macOS system browser open result=$opened');
+      return session;
+    } catch (_) {
+      await session.cancel();
+      rethrow;
+    }
   }
 
   static Future<FoloLoginSession> startPlatformLogin({
@@ -344,18 +353,24 @@ abstract final class FoloAuthService {
       }
 
       _debugProbe('Android $normalizedProviderId authorization prepared');
-      final session = FoloAndroidSocialLoginSession._(
+      final session = FoloAndroidSocialLoginSession(
         timeout,
         callbackUri: androidAuthCallbackUri,
         loginUri: androidAuthorizationProxyUri(
           authorizationUrl: authorizationUrl,
         ),
-        providerName: normalizedProviderName,
       );
-      await session.start();
-      await session.openBrowser();
-      _debugProbe('Android system browser opened');
-      return session;
+      try {
+        await session.start();
+        if (!session._closed) {
+          await session.openBrowser();
+          _debugProbe('Android system browser opened');
+        }
+        return session;
+      } catch (_) {
+        await session.cancel();
+        rethrow;
+      }
     } on DioException catch (error) {
       throw FoloAuthException(_networkMessage(error));
     } finally {
@@ -460,10 +475,8 @@ abstract final class FoloAuthService {
   static String? _extractSessionToken(Response<dynamic> response) {
     for (final cookie
         in response.headers.map['set-cookie'] ?? const <String>[]) {
-      final match = RegExp(
-        r'(?:__Secure-)?better-auth\.session_token=([^;]+)',
-      ).firstMatch(cookie);
-      if (match != null) return match.group(1);
+      final token = sessionTokenFromCookieHeader(cookie);
+      if (token != null) return token;
     }
     final body = _asStringMap(response.data);
     final session = _asStringMap(body?['session']);
@@ -477,9 +490,8 @@ abstract final class FoloAuthService {
     for (final rawCookie
         in response.headers.map['set-cookie'] ?? const <String>[]) {
       for (final name in names) {
-        final match = RegExp(
-          '(?:^|,\\s*)${RegExp.escape(name)}=([^;,]+)',
-        ).firstMatch(rawCookie);
+        final match = RegExp('(?:^|,\\s*)${RegExp.escape(name)}=([^;,]+)')
+            .firstMatch(rawCookie);
         if (match != null) return '$name=${match.group(1)}';
       }
     }
@@ -515,17 +527,15 @@ abstract final class FoloAuthService {
 class FoloBrowserLoginSession implements FoloLoginSession {
   FoloBrowserLoginSession._(
     this._server, {
-    required this.callbackUri,
     required this.loginUri,
     required this._timeout,
   });
 
   final HttpServer _server;
   final Duration _timeout;
-  final Uri callbackUri;
   @override
   final Uri loginUri;
-  final Completer<FoloAccountCandidate> _completer = Completer();
+  final _completer = _loginResult();
   Timer? _timer;
   bool _closed = false;
 
@@ -638,11 +648,11 @@ class FoloBrowserLoginSession implements FoloLoginSession {
 }
 
 class FoloAndroidSocialLoginSession implements FoloLoginSession {
-  FoloAndroidSocialLoginSession._(
+  @visibleForTesting
+  FoloAndroidSocialLoginSession(
     this._timeout, {
     required this.callbackUri,
     required this.loginUri,
-    required this.providerName,
   });
 
   static const _channel = MethodChannel(
@@ -650,11 +660,10 @@ class FoloAndroidSocialLoginSession implements FoloLoginSession {
   );
 
   final Uri callbackUri;
-  final String providerName;
   @override
   final Uri loginUri;
   final Duration _timeout;
-  final Completer<FoloAccountCandidate> _completer = Completer();
+  final _completer = _loginResult();
   Timer? _timer;
   bool _closed = false;
 

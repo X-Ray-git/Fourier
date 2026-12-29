@@ -1,15 +1,13 @@
-import 'dart:convert';
-import 'dart:io';
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:fourier/common/widgets/feedback_toast.dart';
 import 'package:fourier/services/ui_diagnostic_service.dart';
 
 import 'support/hive_test_helper.dart';
+import 'support/ui_diagnostic_test_helper.dart';
 
 void main() {
   setUp(HiveTestHelper.setUp);
@@ -56,24 +54,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.pumpWidget(const SizedBox());
         await tester.pumpAndSettle();
-        var flushed = false;
-        UiDiagnosticService.flushForTesting().then((_) => flushed = true);
-        for (var i = 0; i < 1000 && !flushed; i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 10)),
-          );
-          await tester.pump();
-        }
-        expect(flushed, isTrue);
-        final text = await tester.runAsync(() async {
-          final root = await getApplicationSupportDirectory();
-          return File('${root.path}/diagnostics/ui.jsonl').readAsString();
-        });
-        final rows = text!
-            .split('\n')
-            .where((s) => s.isNotEmpty)
-            .map((s) => jsonDecode(s) as Map)
-            .toList();
+        final (text, rows) = await readUiLog(tester, maxPumps: 1000);
         final requests = rows
             .where((r) => r['event'] == 'feedback_request')
             .map((r) => r['requestId'])

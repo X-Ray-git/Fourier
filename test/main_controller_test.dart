@@ -1,15 +1,20 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fourier/pages/main/main_controller.dart';
 
+MainController _navigateToTimelineSource() {
+  final controller = MainController()..selectIndex(1);
+
+  controller.beginTimelineSourceNavigation(
+    destinationFeedId: 'feed-1',
+    returnIndex: 1,
+  );
+  controller.selectIndex(0);
+  return controller;
+}
+
 void main() {
   test('timeline source navigation returns to its originating page', () {
-    final controller = MainController()..selectIndex(1);
-
-    controller.beginTimelineSourceNavigation(
-      destinationFeedId: 'feed-1',
-      returnIndex: 1,
-    );
-    controller.selectIndex(0);
+    final controller = _navigateToTimelineSource();
 
     expect(
       controller.tryReturnFromTimelineSource(
@@ -23,13 +28,7 @@ void main() {
   });
 
   test('changing the destination scope invalidates source return', () {
-    final controller = MainController()..selectIndex(1);
-
-    controller.beginTimelineSourceNavigation(
-      destinationFeedId: 'feed-1',
-      returnIndex: 1,
-    );
-    controller.selectIndex(0);
+    final controller = _navigateToTimelineSource();
 
     expect(
       controller.tryReturnFromTimelineSource(
@@ -43,13 +42,7 @@ void main() {
   });
 
   test('manual navigation away from timeline clears source return', () {
-    final controller = MainController()..selectIndex(1);
-
-    controller.beginTimelineSourceNavigation(
-      destinationFeedId: 'feed-1',
-      returnIndex: 1,
-    );
-    controller.selectIndex(0);
+    final controller = _navigateToTimelineSource();
     controller.changeIndex(2);
     controller.selectIndex(0);
 

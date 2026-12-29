@@ -10,6 +10,9 @@ void main() {
       'OpenClaw & DeepSeek \u2013 "fast"',
     );
     expect(HtmlEntityUtils.decodeText('A &#x26; B'), 'A & B');
+    expect(HtmlEntityUtils.decodeText('A &#X26; B'), 'A & B');
+    const invalid = '&#XD800; &#X110000; &#X0;';
+    expect(HtmlEntityUtils.decodeText(invalid), invalid);
     expect(HtmlEntityUtils.decodeText('A &ndash; B'), 'A \u2013 B');
     expect(HtmlEntityUtils.decodeText('A&ensp;B'), 'A B');
     expect(HtmlEntityUtils.decodeText('A&emsp;B'), 'A B');

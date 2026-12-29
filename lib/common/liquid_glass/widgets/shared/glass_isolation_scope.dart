@@ -1,4 +1,5 @@
 import 'package:flutter/widgets.dart';
+
 import '../../types/glass_quality.dart';
 
 /// An [InheritedWidget] that tells descendant glass widgets whether to use
@@ -29,7 +30,7 @@ import '../../types/glass_quality.dart';
 /// behind the scrolling body text but foregrounds paint on top.
 ///
 /// ```
-/// GlassScaffold → GlassPage → AdaptiveLiquidGlassLayer (page blend group)
+/// GlassScaffold → AdaptiveLiquidGlassLayer (page blend group)
 ///   → body cards → join page blend group (grouped)
 ///   → GlassIsolationScope(isolated: true, defaultQuality: premium) ← bar
 ///     → GlassButton in app bar → uses own layer ✅

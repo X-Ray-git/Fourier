@@ -10,7 +10,6 @@ class BoundedHistory<T> {
   T? get nextUndo => _undo.isEmpty ? null : _undo.last;
   T? get nextRedo => _redo.isEmpty ? null : _redo.last;
   int get undoCount => _undo.length;
-  int get redoCount => _redo.length;
 
   void push(T value) {
     _undo.add(value);

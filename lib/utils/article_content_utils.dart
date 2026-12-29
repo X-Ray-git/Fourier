@@ -71,18 +71,6 @@ abstract final class ArticleContentUtils {
     'figcaption',
   };
 
-  static const Set<String> _mediaTags = {
-    'img',
-    'video',
-    'iframe',
-    'table',
-    'pre',
-    'code',
-    'blockquote',
-    'ul',
-    'ol',
-  };
-
   static final _multipleBrRe = RegExp(
     r'(<br\s*/?>\s*){3,}',
     caseSensitive: false,
@@ -109,7 +97,6 @@ abstract final class ArticleContentUtils {
     ArticleContentCompatibility.apply(
       fragment,
       sourceUrl: sourceUrl,
-      feedId: feedId,
       feedUrl: feedUrl,
       category: category,
     );
@@ -200,11 +187,10 @@ abstract final class ArticleContentUtils {
   }
 
   static void _removeUnsafeTags(dom.DocumentFragment fragment) {
-    final selectors = ['script', 'style', 'noscript'];
-    for (final selector in selectors) {
-      for (final element in fragment.querySelectorAll(selector)) {
-        element.remove();
-      }
+    for (final element in fragment.querySelectorAll(
+      'script, style, noscript',
+    )) {
+      element.remove();
     }
   }
 
@@ -247,7 +233,6 @@ abstract final class ArticleContentUtils {
     }
   }
 
-  static final _whitespaceCollapseRe = RegExp(r'[\u00A0\s]+');
   static const Set<String> _emptyBlockFormattingTags = {
     'br',
     'span',
@@ -267,30 +252,22 @@ abstract final class ArticleContentUtils {
   };
 
   static void _removeEmptyBlocks(dom.DocumentFragment fragment) {
-    bool changed = true;
-    while (changed) {
-      changed = false;
-      for (final element in fragment.querySelectorAll('*')) {
-        if (!_blockTags.contains(element.localName)) continue;
-        if (_hasMediaChild(element)) continue;
-
-        final text = element.text.replaceAll(_whitespaceCollapseRe, '').trim();
-        if (text.isNotEmpty) continue;
-
-        if (_hasMeaningfulEmptyStructure(element)) continue;
-
+    // 先移除内层空块，父块可直接保留仍在树中的非格式元素（含表格和媒体）。
+    for (final element in fragment.querySelectorAll('*').reversed) {
+      if (_blockTags.contains(element.localName) &&
+          !_hasBlockContent(element)) {
         element.remove();
-        changed = true;
       }
     }
   }
 
-  static bool _hasMeaningfulEmptyStructure(dom.Element element) {
+  static bool _hasBlockContent(dom.Element element) {
     if (_hasAnchorIdentity(element)) return true;
-
-    for (final descendant in element.querySelectorAll('*')) {
-      if (_hasAnchorIdentity(descendant)) return true;
-      if (!_emptyBlockFormattingTags.contains(descendant.localName)) {
+    for (final child in element.nodes) {
+      if (child is dom.Text && child.data.trim().isNotEmpty) return true;
+      if (child is dom.Element &&
+          (!_emptyBlockFormattingTags.contains(child.localName) ||
+              _hasBlockContent(child))) {
         return true;
       }
     }
@@ -300,15 +277,6 @@ abstract final class ArticleContentUtils {
   static bool _hasAnchorIdentity(dom.Element element) {
     return (element.attributes['id']?.trim().isNotEmpty ?? false) ||
         (element.attributes['name']?.trim().isNotEmpty ?? false);
-  }
-
-  static bool _hasMediaChild(dom.Element element) {
-    for (final tag in _mediaTags) {
-      if (element.querySelector(tag) != null) {
-        return true;
-      }
-    }
-    return false;
   }
 
   /// 扁平化邮件 Newsletter 的表格布局（保留文字、链接、图片），大幅缩减退给 LLM 的正文体积
@@ -461,9 +429,7 @@ abstract final class ArticleContentUtils {
     }
 
     // 2. Score paragraphs
-    final paragraphs = document.querySelectorAll(
-      'p, blockquote, article, div > text',
-    );
+    final paragraphs = document.querySelectorAll('p, blockquote, article');
     final candidates = <dom.Element, double>{};
 
     for (final p in paragraphs) {
@@ -493,15 +459,8 @@ abstract final class ArticleContentUtils {
     double topScore = 0;
 
     candidates.forEach((el, score) {
-      final className = (el.attributes['class'] ?? '').toLowerCase();
-      final id = (el.attributes['id'] ?? '').toLowerCase();
-
-      if (className.contains('comment') ||
-          id.contains('comment') ||
-          className.contains('sidebar') ||
-          id.contains('sidebar') ||
-          className.contains('menu') ||
-          id.contains('menu')) {
+      if (_readabilityNoise.hasMatch(el.className) ||
+          _readabilityNoise.hasMatch(el.id)) {
         score *= 0.1;
       }
 
@@ -515,7 +474,69 @@ abstract final class ArticleContentUtils {
         ArticleContentCompatibility.extractReadabilityFallback(
           document,
           sourceUrl: sourceUrl,
+        ) ??
+        _directDivProse(document);
+  }
+
+  static final _readabilityNoise = RegExp(
+    'comment|sidebar|menu',
+    caseSensitive: false,
+  );
+  static final _navigation = RegExp(
+    r'\bnav(?:igation|bar)?\b',
+    caseSensitive: false,
+  );
+  static final _sentenceEnd = RegExp(r'[。！？!?]|\.(?:\s|$)');
+
+  // 仅在普通段落与来源专属规则均无结果时，尝试直接写在 div 内的正文。
+  static dom.Element? _directDivProse(dom.Document document) {
+    final lengths = <dom.Element, int>{};
+    dom.Element? best;
+    for (final div in document.querySelectorAll('div').reversed) {
+      final text = div.nodes
+          .whereType<dom.Text>()
+          .map((n) => n.data)
+          .join()
+          .trim();
+      final children = div.children;
+      if (text.isEmpty &&
+          children.length > 1 &&
+          children.every(lengths.containsKey)) {
+        // 只合并所有子元素均为正文的容器，绝不把候选提升到 body。
+        lengths[div] = children.fold<int>(
+          0,
+          (sum, child) => sum + lengths[child]!,
         );
+      } else {
+        if (text.length < 25 ||
+            !_sentenceEnd.hasMatch(text) ||
+            div.querySelector('div') != null ||
+            _isPageChrome(div)) {
+          continue;
+        }
+        lengths[div] = text.length;
+      }
+      if (best == null || lengths[div]! > lengths[best]!) best = div;
+    }
+    return best;
+  }
+
+  static bool _isPageChrome(dom.Element? element) {
+    while (element != null) {
+      final attributes = element.attributes;
+      if (_readabilityNoise.hasMatch(element.className) ||
+          _readabilityNoise.hasMatch(element.id) ||
+          _navigation.hasMatch(element.className) ||
+          _navigation.hasMatch(element.id) ||
+          attributes['role']?.toLowerCase() == 'navigation' ||
+          attributes.containsKey('hidden') ||
+          attributes['aria-hidden'] == 'true' ||
+          _isHiddenByInlineStyle(attributes['style'] ?? '')) {
+        return true;
+      }
+      element = element.parent;
+    }
+    return false;
   }
 
   static final _urlRe = RegExp(
@@ -549,8 +570,7 @@ abstract final class ArticleContentUtils {
       if (insideLink) return;
 
       final text = node.text;
-      // 快速筛查，避免无谓的正则消耗
-      if (!text.contains('http://') && !text.contains('https://')) return;
+      if (!text.contains('://')) return;
 
       final matches = _urlRe.allMatches(text).toList();
       if (matches.isEmpty) return;

@@ -74,6 +74,39 @@ void main() {
       );
     });
 
+    test('only ambiguous signed URL failures need a Range probe', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      var requests = 0;
+      server.listen((request) async {
+        requests++;
+        request.response.statusCode = HttpStatus.ok;
+        await request.response.close();
+      });
+      addTearDown(() => server.close(force: true));
+      final url =
+          'http://${server.address.host}:${server.port}/403.mp4?Signature=expired&Expires=401';
+      Future<ArticleVideoProbeResult> diagnose(String message) =>
+          ArticleVideoCacheService.diagnosePlaybackFailure(url, message);
+      for (final error in [
+        'HTTP/1.1 401',
+        'Response code: 403',
+        '403 Forbidden',
+        'URL expired',
+      ]) {
+        expect(await diagnose('$error $url'), ArticleVideoProbeResult.expired);
+      }
+      expect(
+        await diagnose('statusCode=500 $url'),
+        ArticleVideoProbeResult.reachable,
+      );
+      expect(requests, 0);
+      expect(
+        await diagnose('failed to load $url'),
+        ArticleVideoProbeResult.reachable,
+      );
+      expect(requests, 1);
+    });
+
     test('does not treat embed pages as cacheable direct media', () {
       expect(
         ArticleVideoCacheService.isCacheableUrl(
@@ -137,6 +170,30 @@ void main() {
         ArticleVideoCacheService.cacheKey('entry', oldUrl),
         ArticleVideoCacheService.cacheKey('entry', newUrl),
       );
+    });
+
+    test('media caches distinguish origins and normalize default ports', () {
+      String key(String origin) =>
+          ArticleVideoCacheService.cacheKey('entry', '$origin/video.mp4');
+      expect(key('https://cdn.example'), key('https://cdn.example:443'));
+      expect(key('http://cdn.example'), isNot(key('https://cdn.example')));
+      expect(
+        key('https://cdn.example:8443'),
+        isNot(key('https://cdn.example:9443')),
+      );
+      expect(key('https://[::1]:8443'), isNot(key('https://[::1]:9443')));
+    });
+
+    test('query delimiters and duplicate key values stay distinct', () {
+      String key(String query) => ArticleVideoCacheService.cacheKey(
+        'entry',
+        'https://cdn.example/video.mp4?$query',
+      );
+      expect(key('a=1%26b%3D2'), isNot(key('a=1&b=2')));
+      expect(key('a%3Db=2'), isNot(key('a=b%3D2')));
+      expect(key('a=1&a=2'), isNot(key('a=2')));
+      expect(key('a=1&a=2'), isNot(key('a=2&a=1')));
+      expect(key('a=1&b=2'), key('b=2&a=1&Signature=rotated'));
     });
 
     test('keeps Tencent cache identity stable across dis_t changes', () {

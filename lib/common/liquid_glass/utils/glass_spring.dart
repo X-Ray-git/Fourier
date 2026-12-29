@@ -7,6 +7,7 @@
 import 'package:flutter/physics.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
+
 import '../widgets/shared/glass_accessibility_scope.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -80,14 +81,11 @@ abstract final class GlassSpring {
 class SingleSpringController extends ChangeNotifier {
   SingleSpringController({
     required TickerProvider vsync,
-    required SpringDescription spring,
+    required this._spring,
     double initialValue = 0.0,
-    double? lowerBound,
-    double? upperBound,
-  }) : _spring = spring,
-       _value = initialValue,
-       _lowerBound = lowerBound,
-       _upperBound = upperBound {
+    this._lowerBound,
+    this._upperBound,
+  }) : _value = initialValue {
     _ticker = vsync.createTicker(_tick);
   }
   SpringDescription _spring;
@@ -257,8 +255,11 @@ class OffsetSpringController extends ChangeNotifier {
 // ─────────────────────────────────────────────────────────────────────────────
 // SpringBuilder  (replaces SingleMotionBuilder / MotionBuilder without velocity)
 // ─────────────────────────────────────────────────────────────────────────────
-typedef SpringWidgetBuilder =
-    Widget Function(BuildContext context, double value, Widget? child);
+typedef SpringWidgetBuilder = Widget Function(
+  BuildContext context,
+  double value,
+  Widget? child,
+);
 
 /// Animates a [double] [value] to new targets using a spring, calling
 /// [builder] on every frame.
@@ -337,13 +338,12 @@ class _SpringBuilderState extends State<SpringBuilder>
 // VelocitySpringBuilder  (replaces VelocityMotionBuilder<double> /
 //                         SingleVelocityMotionBuilder)
 // ─────────────────────────────────────────────────────────────────────────────
-typedef VelocitySpringWidgetBuilder =
-    Widget Function(
-      BuildContext context,
-      double value,
-      double velocity,
-      Widget? child,
-    );
+typedef VelocitySpringWidgetBuilder = Widget Function(
+  BuildContext context,
+  double value,
+  double velocity,
+  Widget? child,
+);
 
 /// Like [SpringBuilder] but also provides the current spring [velocity] to
 /// the builder.  Equivalent to motor's `VelocityMotionBuilder` /
@@ -439,8 +439,11 @@ class _VelocitySpringBuilderState extends State<VelocitySpringBuilder>
 // ─────────────────────────────────────────────────────────────────────────────
 // OffsetSpringBuilder  (replaces MotionBuilder<Offset> with OffsetMotionConverter)
 // ─────────────────────────────────────────────────────────────────────────────
-typedef OffsetSpringWidgetBuilder =
-    Widget Function(BuildContext context, Offset value, Widget? child);
+typedef OffsetSpringWidgetBuilder = Widget Function(
+  BuildContext context,
+  Offset value,
+  Widget? child,
+);
 
 /// Like [SpringBuilder] but for [Offset] values.
 /// Equivalent to motor's `MotionBuilder<Offset>` with `OffsetMotionConverter`.

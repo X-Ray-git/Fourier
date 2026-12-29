@@ -15,24 +15,12 @@ class StableSelectableHtml extends StatefulWidget {
     required this.data,
     this.style = const {},
     this.onLinkTap,
-    this.onAnchorTap,
-    this.extensions = const [],
-    this.onCssParseError,
-    this.shrinkWrap = false,
-    this.onlyRenderTheseTags,
-    this.doNotRenderTheseTags,
     this.renderConfigurationKey,
   });
 
   final String data;
   final Map<String, Style> style;
   final OnTap? onLinkTap;
-  final OnTap? onAnchorTap;
-  final List<HtmlExtension> extensions;
-  final OnCssParseError? onCssParseError;
-  final bool shrinkWrap;
-  final Set<String>? onlyRenderTheseTags;
-  final Set<String>? doNotRenderTheseTags;
 
   /// Changes to styling/layout inputs that are not encoded in [data] should
   /// pass a stable, comparable value here.
@@ -60,13 +48,7 @@ class _StableSelectableHtmlState extends State<StableSelectableHtml> {
       anchorKey: _anchorKey,
       data: widget.data,
       onLinkTap: widget.onLinkTap,
-      onAnchorTap: widget.onAnchorTap,
-      extensions: widget.extensions,
-      onCssParseError: widget.onCssParseError,
-      shrinkWrap: widget.shrinkWrap,
       style: widget.style,
-      onlyRenderTheseTags: widget.onlyRenderTheseTags,
-      doNotRenderTheseTags: widget.doNotRenderTheseTags,
     );
   }
 }

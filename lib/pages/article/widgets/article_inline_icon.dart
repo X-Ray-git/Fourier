@@ -91,7 +91,7 @@ class ArticleInlineIcon extends StatelessWidget {
     );
     final Widget image;
     if (Platform.isMacOS &&
-        ArticleImageCacheService.isLikelyAnimatedImage(imageUrl)) {
+        ArticleImageService.isLikelyAnimatedImage(imageUrl)) {
       image = MacosManagedAnimatedImage(
         imageProvider: provider,
         width: size,

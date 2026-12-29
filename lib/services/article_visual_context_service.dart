@@ -7,6 +7,7 @@ import '../models/article.dart';
 import '../utils/article_content_utils.dart';
 import 'article_image_cache_service.dart';
 import 'article_image_service.dart';
+import 'llm_operation.dart';
 
 class ArticleVisualContext {
   const ArticleVisualContext({
@@ -39,23 +40,29 @@ abstract final class ArticleVisualContextService {
 
   static Future<List<String>> loadInlineImages(
     String articleId,
-    List<String> imageUrls,
-  ) async {
+    List<String> imageUrls, {
+    LlmOperation? operation,
+  }) async {
+    final task = operation ?? LlmOperation();
     if (imageUrls.length > maxImagesPerRequest) {
       throw StateError('Too many visual context images');
     }
     final result = <String>[];
     var totalBytes = 0;
     for (final url in imageUrls) {
+      // getImageFile registers the URL immediately, before the download starts.
+      task.ensureCurrent();
       final file =
           await (debugImageFileLoader ?? ArticleImageCacheService.getImageFile)(
             articleId,
             url,
           );
+      task.ensureCurrent();
       final handle = await file.open();
       late Uint8List bytes;
       try {
         final length = await handle.length();
+        task.ensureCurrent();
         if (length <= 0 || length > maxImageBytes) {
           throw StateError(
             'Visual context image exceeds size limit or is empty',
@@ -71,9 +78,11 @@ abstract final class ArticleVisualContextService {
       } finally {
         await handle.close();
       }
+      task.ensureCurrent();
       totalBytes += bytes.length;
       result.add(await compute(_encodeInlineImage, bytes));
     }
+    task.ensureCurrent();
     return result;
   }
 

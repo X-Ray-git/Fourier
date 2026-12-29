@@ -233,11 +233,7 @@ void main() {
       expect(_focus(tester, '垃圾拦截').hasPrimaryFocus, true);
       expect(harness.page.value, 0);
       expect(_selected(tester, '垃圾拦截'), false);
-      final ink = tester.widget<InkWell>(
-        find
-            .ancestor(of: find.text('垃圾拦截'), matching: find.byType(InkWell))
-            .first,
-      );
+      final ink = _navigationInk(tester, '垃圾拦截');
       expect(ink.canRequestFocus, true);
       expect(
         ink.focusColor ??
@@ -405,6 +401,39 @@ void main() {
     },
     variant: TargetPlatformVariant.only(TargetPlatform.macOS),
   );
+  testWidgets('the last retired silent feed keeps its ungrouped entry', (
+    tester,
+  ) async {
+    final harness = await _pumpSidebar(tester);
+    final article = ArticleModel(
+      entryId: 'retained',
+      feedId: 'silent-feed',
+      feedTitle: 'Retired',
+      title: 'Retained',
+      url: '',
+    );
+    await tester.runAsync(() async {
+      await FeedSilentSettingsService.deleteGroup(harness.group.id);
+      LocalArticleDbService.upsertOne(article, forceReplace: true);
+    });
+    harness.subscriptions.viewNodes.clear();
+    harness.subscriptions.refreshUnreadCounts();
+    await tester.pumpAndSettle();
+    expect(find.text('暂无订阅源'), findsNothing);
+    await tester.tap(find.text('未分组'));
+    await tester.pumpAndSettle();
+    expect(
+      harness.timeline.selectedSilentGroupId.value,
+      FeedSilentSettingsService.ungroupedId,
+    );
+    await tester.runAsync(() async {
+      LocalArticleDbService.setReadState(article.entryId, true);
+    });
+    harness.subscriptions.refreshUnreadCounts(article.entryId);
+    await tester.pumpAndSettle();
+    expect(find.text('暂无订阅源'), findsOneWidget);
+  });
+
   testWidgets('silent group badge reacts to retained-feed unread changes', (
     tester,
   ) async {

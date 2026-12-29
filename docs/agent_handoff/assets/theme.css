@@ -264,12 +264,18 @@ a:hover { text-decoration: underline; }
 }
 
 .theme-toggle:hover { border-color: var(--accent); box-shadow: 0 0 0 3px var(--selection); }
-.theme-toggle svg { width: 17px; height: 17px; }
-
-html[data-theme='light'] .theme-icon-moon,
-html[data-theme='dark'] .theme-icon-sun,
-html[data-theme='auto'] .theme-icon-auto { display: block; }
-.theme-icon-moon, .theme-icon-sun, .theme-icon-auto { display: none; }
+/* 仅显示所选模式，旧模板多出的 theme-icon-light 也默认隐藏。 */
+.theme-toggle > * { display: none; width: 17px; height: 17px; }
+.theme-toggle[data-mode='light'] .theme-icon-sun,
+.theme-toggle[data-mode='dark'] .theme-icon-moon,
+.theme-toggle[data-mode='auto'] .theme-icon-auto,
+.theme-toggle:not([data-mode]) .theme-icon-auto { display: block; }
+.theme-icon-auto {
+  stroke: none;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  background: linear-gradient(90deg, currentColor 50%, transparent 50%);
+}
 
 .nav-toggle {
   display: none;
@@ -305,13 +311,6 @@ html[data-theme='auto'] .theme-icon-auto { display: block; }
 }
 
 .search-results[hidden] { display: none; }
-
-.search-results .sr-group {
-  padding: 6px 14px 4px;
-  font-size: 12px;
-  color: var(--text-faint);
-  letter-spacing: 0.04em;
-}
 
 .search-results a {
   display: block;
@@ -680,15 +679,9 @@ body.wiki-full .wiki-rendered > h1:first-child {
 .hero {
   position: relative;
   overflow: hidden;
-  border-radius: 22px;
-  padding: 64px 48px 56px;
   color: #f5f6fa;
   background: #121316;
   box-shadow: 0 18px 48px rgba(12, 13, 16, 0.28);
-}
-
-.hero::after {
-  content: none;
 }
 
 .hero-inner { position: relative; z-index: 1; max-width: 760px; }
@@ -701,16 +694,12 @@ body.wiki-full .wiki-rendered > h1:first-child {
   font-weight: 600;
   letter-spacing: 0.06em;
   color: rgba(245, 246, 250, 0.92);
-  margin-bottom: 26px;
 }
 
 .hero-logo img { width: 30px; height: 30px; border-radius: 7px; }
 
 .hero h2 {
   margin: 0 0 14px;
-  font-size: 46px;
-  line-height: 1.18;
-  letter-spacing: 0;
   color: #ffffff;
   border: none;
 }
@@ -807,13 +796,10 @@ body.wiki-full .wiki-rendered > h1:first-child {
 
 @media (max-width: 900px) {
   .entry-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .hero { padding: 40px 24px 32px; }
 }
 
 @media (max-width: 560px) {
-  .highlight-grid { grid-template-columns: 1fr; }
   .entry-grid { grid-template-columns: 1fr; }
-  .hero h2 { font-size: 28px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -844,10 +830,6 @@ body.wiki-full .wiki-rendered > h1:first-child {
 
 .page-banner { animation-timing-function: var(--ease-expo-out); }
 
-.page-banner::after {
-  content: none;
-}
-
 .page-banner .banner-icon {
   flex: none;
   width: 44px;
@@ -859,10 +841,6 @@ body.wiki-full .wiki-rendered > h1:first-child {
   color: #ffffff;
   background: var(--banner-accent);
   position: relative;
-}
-
-.page-banner .banner-icon::after {
-  content: none;
 }
 
 .page-banner .banner-icon svg { width: 25px; height: 25px; }
@@ -1065,13 +1043,11 @@ html.js body.page-ready { opacity: 1; }
 @media (prefers-reduced-motion: reduce) {
   body, .wiki-rendered a, .wiki-rendered tr, .dg svg { transition: none; }
   .hero-inner, .page-banner { animation: none; opacity: 1; transform: none; }
-  .page-banner::after { animation: none; }
   .wiki-rendered details.dg-callout summary::before { transition: none; }
 }
 
 @media (max-width: 760px) {
   .page-banner { padding: 18px 16px; gap: 12px; }
-  .page-banner .banner-icon { width: 44px; height: 44px; }
   .page-banner .banner-icon svg { width: 21px; height: 21px; }
   .page-banner .banner-rule, .page-banner .banner-chip { display: none; }
   .page-banner h1 { font-size: 20px; }
@@ -1117,19 +1093,14 @@ html.js body.page-ready { opacity: 1; }
   to { clip-path: circle(0% at var(--vt-x, 50%) var(--vt-y, 50%)); }
 }
 
-/* 搜索面板 origin-aware 展开 */
-.search-results {
-  transform-origin: top center;
-  transform: translateY(-4px) scale(0.985);
-  opacity: 0;
-  transition: transform 0.2s var(--ease-expo-out), opacity 0.2s var(--ease-expo-out);
-  pointer-events: none;
+/* 从 hidden 状态打开时，直接播放入场动画。 */
+.search-results.open {
+  animation: search-in 0.2s var(--ease-expo-out);
 }
 
-.search-results.open {
-  transform: none;
-  opacity: 1;
-  pointer-events: auto;
+@keyframes search-in {
+  from { transform: translateY(-4px) scale(0.985); opacity: 0; }
+  to { transform: none; opacity: 1; }
 }
 
 /* 复制按钮成功态：对勾路径描画 */
@@ -1220,7 +1191,7 @@ html.js body.page-ready { opacity: 1; }
 
 @media (prefers-reduced-motion: reduce) {
   .theme-toggle .theme-icon-sun, .theme-toggle .theme-icon-moon, .theme-toggle .theme-icon-auto { transition: none; }
-  .search-results { transition: none; transform: none; opacity: 1; }
+  .search-results.open { animation: none; }
   .pre-copy .ck-path { animation: none; stroke-dashoffset: 0; }
   #dg-lightbox .lb-frame { animation: none; }
   .wiki-rendered h2.sec-reveal, .wiki-rendered h3.sec-reveal { transition: none; opacity: 1; transform: none; }
@@ -1299,6 +1270,13 @@ html.no-anim *, html.no-anim *::before, html.no-anim *::after {
   color: var(--text);
   cursor: pointer;
   font-size: 14px;
+}
+
+#cmd-results .cmd-item {
+  width: 100%;
+  border: none;
+  background: transparent;
+  font-family: inherit;
 }
 
 #cmd-results a:hover, #cmd-results .cmd-item:hover,
@@ -1477,13 +1455,7 @@ html.no-anim *, html.no-anim *::before, html.no-anim *::after {
 
 .hero h2 .grad { color: #ff7626; }
 
-.hero-sub {
-  font-size: 18px;
-  line-height: 1.85;
-  color: rgba(235, 237, 245, 0.88);
-  max-width: 640px;
-  margin: 0 auto 30px;
-}
+.hero-sub { max-width: 640px; }
 
 .hero-cta { justify-content: center; margin-bottom: 26px; }
 
@@ -1624,7 +1596,6 @@ html.no-anim *, html.no-anim *::before, html.no-anim *::after {
 }
 
 @media (max-width: 900px) {
-  .highlight-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .flow-rail { flex-direction: column; gap: 26px; margin-top: 36px; }
   .flow-rail::before {
     left: 19px;
@@ -1637,10 +1608,6 @@ html.no-anim *, html.no-anim *::before, html.no-anim *::after {
   }
   .flow-node { display: flex; gap: 18px; align-items: flex-start; }
   .flow-node .fn-num { flex: none; margin-bottom: 0; }
-}
-
-@media (max-width: 560px) {
-  .highlight-grid { grid-template-columns: 1fr; }
 }
 
 /* 展示元素滚动渐显（透明度、位移与短错峰） */
@@ -1680,7 +1647,6 @@ html.no-anim *, html.no-anim *::before, html.no-anim *::after {
 @media (max-width: 760px) {
   .hero { padding: 44px 20px 28px; }
   .hero h2 { font-size: 42px; }
-  .hero-sub { font-size: 16px; }
   .app-preview { margin-top: 30px; }
   .app-preview figcaption { display: none; }
 }

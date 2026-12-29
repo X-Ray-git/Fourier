@@ -1,7 +1,63 @@
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fourier/services/app_update_service.dart';
+import 'package:path_provider/path_provider.dart';
+
+import 'support/hive_test_helper.dart';
 
 void main() {
+  test(
+    'cancelling a cached APK handoff leaves it available for retry',
+    () async {
+      await HiveTestHelper.setUp();
+      addTearDown(HiveTestHelper.tearDown);
+      final directory = await getTemporaryDirectory();
+      final file = File('${directory.path}/test.apk');
+      final bytes = [1, 2, 3];
+      await file.writeAsBytes(bytes);
+      final release = AppUpdateRelease(
+        version: '2.0.0',
+        name: 'test',
+        notes: '',
+        publishedAt: null,
+        asset: AppUpdateAsset(
+          name: 'test.apk',
+          size: bytes.length,
+          sha256: sha256.convert(bytes).toString(),
+          downloadUrl: Uri.parse('https://example.invalid/test.apk'),
+        ),
+      );
+      const channel = MethodChannel('io.github.xraygit.fourier/app_update');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      Future<bool> install(CancelToken token) =>
+          AppUpdateService.downloadAndInstallAndroid(
+            release,
+            onProgress: (_, _) => fail('cached file should not be downloaded'),
+            cancelToken: token,
+          );
+      final token = CancelToken();
+      final attempt = install(token);
+      token.cancel('dialog_disposed');
+      await expectLater(attempt, throwsA(same(token.cancelError)));
+      expect(calls, isEmpty);
+      expect(await file.readAsBytes(), bytes);
+      expect(await install(CancelToken()), isTrue);
+      expect(calls.single.method, 'installAndroidApk');
+      expect(calls.single.arguments, file.path);
+    },
+  );
+
   group('AppUpdateService.compareVersions', () {
     test('compares semantic version components numerically', () {
       expect(AppUpdateService.compareVersions('2.1.0', '2.0.9'), isPositive);

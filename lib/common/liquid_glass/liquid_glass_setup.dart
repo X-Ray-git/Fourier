@@ -1,6 +1,6 @@
-import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
+
 import 'theme/glass_theme.dart';
 import 'theme/glass_theme_data.dart';
 import 'types/glass_quality.dart';
@@ -8,7 +8,6 @@ import 'utils/accessibility_config.dart' as glass_config;
 import 'utils/glass_performance_monitor.dart';
 import 'src/renderer/liquid_glass_renderer.dart';
 import 'widgets/shared/glass_adaptive_scope.dart';
-import 'widgets/shared/glass_effect.dart';
 import 'widgets/shared/glass_accessibility_scope.dart';
 import 'widgets/shared/lightweight_liquid_glass.dart';
 
@@ -89,19 +88,11 @@ class LiquidGlassWidgets {
   ///
   /// ### Tasks performed
   ///
-  /// 1. Pre-warms / precaches the lightweight fragment shader.
-  /// 2. Pre-warms the interactive indicator shader (custom refraction).
-  /// 3. Pre-warms the Impeller rendering pipeline (iOS / Android / macOS).
-  /// 4. Optionally registers the debug performance monitor.
+  /// 1. Pre-warms the lightweight fragment shader.
+  /// 2. Optionally registers the debug performance monitor.
   static Future<void> initialize({bool enablePerformanceMonitor = true}) async {
     debugPrint('[LiquidGlass] Initializing library...');
-    // 1. Pre-warm shaders — prevents the "white flash" on first render.
-    await Future.wait([
-      LightweightLiquidGlass.preWarm(),
-      GlassEffect.preWarm(),
-      _warmUpImpellerPipeline(),
-    ]);
-    // 2. Register the debug performance monitor (no-op in release builds).
+    await LightweightLiquidGlass.preWarm();
     if (enablePerformanceMonitor && !kReleaseMode) {
       GlassPerformanceMonitor.start();
     }
@@ -117,9 +108,6 @@ class LiquidGlassWidgets {
   /// visible, and co-located with the widget tree entry point.
   ///
   /// **Optional** — provides app-wide theming and adaptive quality.
-  /// `GlassBackdropScope` is no longer needed (each glass layer manages its own
-  /// backdrop); `wrap()` is only required if you use `theme:` or
-  /// `adaptiveQuality:`.
   ///
   /// ```dart
   /// // Zero-config (most apps):
@@ -217,6 +205,8 @@ class LiquidGlassWidgets {
         initialQuality: config.initialQuality,
         targetFrameMs: config.targetFrameMs,
         allowStepUp: config.allowStepUp,
+        warmupPremiumThresholdMs: config.warmupPremiumThresholdMs,
+        warmupStandardThresholdMs: config.warmupStandardThresholdMs,
         onQualityChanged: config.onQualityChanged,
         onDiagnostic: config.onDiagnostic,
         debugLogDiagnostics: config.debugLogDiagnostics,
@@ -224,36 +214,5 @@ class LiquidGlassWidgets {
       );
     }
     return result;
-  }
-
-  // ── Private helpers ────────────────────────────────────────────────────────
-  /// Warms up the Impeller rendering pipeline for glass effects.
-  ///
-  /// Instantiates a minimal [LiquidGlassLayer] to trigger Impeller pipeline
-  /// compilation — eliminating first-frame jank when glass effects appear.
-  /// Skipped on Skia / Web where Impeller is not active.
-  static Future<void> _warmUpImpellerPipeline() async {
-    if (!ui.ImageFilter.isShaderFilterSupported) {
-      debugPrint('[LiquidGlass] Skipping Impeller warm-up (Skia/Web detected)');
-      return;
-    }
-    try {
-      const warmUpSettings = LiquidGlassSettings(
-        blur: 3,
-        thickness: 30,
-        refractiveIndex: 1.5,
-      );
-      // Instantiating the layer triggers Impeller pipeline compilation.
-      // We don't need to render it.
-      final _ = LiquidGlassLayer(
-        settings: warmUpSettings,
-        child: const SizedBox.shrink(),
-      );
-      // Brief delay to allow pipeline compilation to complete.
-      await Future.delayed(const Duration(milliseconds: 16));
-      debugPrint('[LiquidGlass] ✓ Impeller pipeline warmed up');
-    } catch (e) {
-      debugPrint('[LiquidGlass] Impeller warm-up failed (non-critical): $e');
-    }
   }
 }

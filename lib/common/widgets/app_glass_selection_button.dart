@@ -175,7 +175,9 @@ class _AppGlassMorphSelectionButtonState<T>
               ? (_) => setState(() => _pressed = false)
               : null,
           onTapCancel: widget.enabled
-              ? () => setState(() => _pressed = false)
+              ? () {
+                  if (_pressed) setState(() => _pressed = false);
+                }
               : null,
           onTap: widget.enabled ? _toggleOverlay : null,
           child: AnimatedScale(
@@ -375,20 +377,7 @@ class _AppGlassMorphSelectionOverlay<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final rawValue = morphController.value;
-    final effectiveValue =
-        morphController.isClosing && morphController.hasHandedOff
-        ? 0.0
-        : rawValue;
-    final clampedValue = effectiveValue.clamp(0.0, 1.0);
-    final baseMorphT = morphController.isClosing
-        ? _anchoredCloseSettleT(clampedValue)
-        : Curves.linearToEaseOut.transform(clampedValue);
-    final elasticTail = morphController.isClosing
-        ? _anchoredCloseTail(clampedValue)
-        : _anchoredOpenTail(clampedValue);
-    final morphMin = morphController.isClosing ? -0.014 : 0.0;
-    final morphT = (baseMorphT + elasticTail).clamp(morphMin, 1.024);
+    final (clampedValue, morphT) = anchoredPanelProgress(morphController);
     final currentWidth = lerpDouble(_buttonSize, panelWidth, morphT)!;
     final currentHeight = lerpDouble(_buttonSize, panelHeight, morphT)!;
     final maxRadius = math.min(currentWidth, currentHeight) / 2;
@@ -480,29 +469,49 @@ class _AppGlassMorphSelectionOverlay<T> extends StatelessWidget {
       ),
     );
   }
+}
 
-  double _anchoredOpenTail(double t) {
-    const start = 0.42;
-    if (t <= start || t >= 1.0) return 0.0;
-    final u = ((t - start) / (1.0 - start)).clamp(0.0, 1.0);
-    return math.sin(u * math.pi) * 0.028;
-  }
+/// Returns progress for opacity and spring-adjusted progress for panel geometry.
+(double, double) anchoredPanelProgress(
+  glass.GlassMorphController morphController,
+) {
+  final rawValue = morphController.value;
+  final effectiveValue =
+      morphController.isClosing && morphController.hasHandedOff
+      ? 0.0
+      : rawValue;
+  final clampedValue = effectiveValue.clamp(0.0, 1.0);
+  final baseMorphT = morphController.isClosing
+      ? _anchoredCloseSettleT(clampedValue)
+      : Curves.linearToEaseOut.transform(clampedValue);
+  final elasticTail = morphController.isClosing
+      ? _anchoredCloseTail(clampedValue)
+      : _anchoredOpenTail(clampedValue);
+  final morphMin = morphController.isClosing ? -0.014 : 0.0;
+  final morphT = (baseMorphT + elasticTail).clamp(morphMin, 1.024);
+  return (clampedValue, morphT);
+}
 
-  double _anchoredCloseSettleT(double t) {
-    final progress = (1.0 - t).clamp(0.0, 1.0);
-    const omega = 5.0;
-    final settled =
-        1.0 - (1.0 + omega * progress) * math.exp(-omega * progress);
-    final normalizer = 1.0 - (1.0 + omega) * math.exp(-omega);
-    return (1.0 - settled / normalizer).clamp(0.0, 1.0);
-  }
+double _anchoredOpenTail(double t) {
+  const start = 0.42;
+  if (t <= start || t >= 1.0) return 0.0;
+  final u = ((t - start) / (1.0 - start)).clamp(0.0, 1.0);
+  return math.sin(u * math.pi) * 0.028;
+}
 
-  double _anchoredCloseTail(double t) {
-    const end = 0.24;
-    if (t <= 0.0 || t >= end) return 0.0;
-    final u = (t / end).clamp(0.0, 1.0);
-    return -math.sin(u * math.pi) * 0.032;
-  }
+double _anchoredCloseSettleT(double t) {
+  final progress = (1.0 - t).clamp(0.0, 1.0);
+  const omega = 5.0;
+  final settled = 1.0 - (1.0 + omega * progress) * math.exp(-omega * progress);
+  final normalizer = 1.0 - (1.0 + omega) * math.exp(-omega);
+  return (1.0 - settled / normalizer).clamp(0.0, 1.0);
+}
+
+double _anchoredCloseTail(double t) {
+  const end = 0.24;
+  if (t <= 0.0 || t >= end) return 0.0;
+  final u = (t / end).clamp(0.0, 1.0);
+  return -math.sin(u * math.pi) * 0.032;
 }
 
 class _AppGlassSelectionPanelContent<T> extends StatelessWidget {
@@ -605,7 +614,7 @@ class _AppGlassSelectionOptionRowState<T>
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final controls = appGlassControlPalette(context);
+    final controls = AppGlassControlPalette(context);
     final foreground = widget.selected ? cs.primary : cs.onSurface;
     final backgroundColor = controls.optionFill(
       selected: widget.selected,
@@ -692,7 +701,7 @@ class _AppGlassSelectionCloseButtonState
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final controls = appGlassControlPalette(context);
+    final controls = AppGlassControlPalette(context);
     final backgroundColor = controls.neutralOverlay(
       hovered: _hovered,
       pressed: _pressed,

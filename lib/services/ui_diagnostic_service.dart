@@ -182,6 +182,10 @@ abstract final class UiDiagnosticService {
   }
 }
 
+// Match the URI scheme at the start of the frame location. A file path
+// ending in ".dart:line:column" also contains the substring "dart:".
+final _diagnosticFrame = RegExp(r'^#\d+\s+.+ \((?:package|dart):[^()\s]+\)$');
+
 /// Keep only framework phase/type identifiers, never the context description.
 /// Flutter's description can include Text contents, keys, URLs or credentials.
 @visibleForTesting
@@ -228,11 +232,7 @@ Map<String, Object?> uiErrorDiagnosticFields(
     'stack': (stack ?? StackTrace.current)
         .toString()
         .split('\n')
-        .where(
-          (line) =>
-              line.startsWith('#') &&
-              (line.contains('package:') || line.contains('dart:')),
-        )
+        .where(_diagnosticFrame.hasMatch)
         .take(40)
         .toList(),
   };

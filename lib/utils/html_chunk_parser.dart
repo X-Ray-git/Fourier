@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:isolate';
 
 import 'package:html/dom.dart' as dom;
@@ -48,7 +49,6 @@ class HtmlChunk {
   final String? imageSrc;
   final String? imageAlt;
   final String? posterSrc;
-  final List<String> listItems;
   final List<HtmlAuthorItem> authors;
 
   const HtmlChunk({
@@ -61,7 +61,6 @@ class HtmlChunk {
     this.imageSrc,
     this.imageAlt,
     this.posterSrc,
-    this.listItems = const [],
     this.authors = const [],
   });
 
@@ -142,11 +141,8 @@ class HtmlChunk {
 ///
 /// 策略：DOM 深度遍历，每个块级元素（或特殊内联元素如 img/iframe）
 /// 独立成一个 HtmlChunk。文本节点合并到最近的块级父元素。
-///
-/// 性能：单篇 200KB 以内 HTML 主线程解析 < 50ms；
-/// >500KB 自动切 Isolate.run() 避免卡 UI。
 abstract final class HtmlChunkParser {
-  static const int _isolateThresholdBytes = 500 * 1024;
+  static const int _isolateThresholdCodeUnits = 500 * 1024;
 
   static const _containerTags = {
     'div',
@@ -203,35 +199,15 @@ abstract final class HtmlChunkParser {
     return false;
   }
 
-  /// 从包含媒体的标题中提取HTML（跳过媒体节点，保留行内标签）
-  static String _headingHtmlOnly(dom.Element element) {
-    final buffer = StringBuffer();
-    for (final node in element.nodes) {
-      if (node is dom.Text) {
-        buffer.write(node.text);
-      } else if (node is dom.Element) {
-        final tag = node.localName?.toLowerCase() ?? '';
-        if (_mediaTags.contains(tag) || _isBlockCode(node)) continue;
-        if (_hasMediaDescendant(node)) continue;
-        buffer.write(node.outerHtml);
-      }
-    }
-    return buffer.toString().trim();
-  }
-
-  /// 只发媒体子节点（文本已在标题中捕获）
-  static void _emitMediaChildren(dom.Element element, List<HtmlChunk> chunks) {
-    for (final child in element.nodes) {
-      if (child is dom.Element) {
-        final tag = child.localName?.toLowerCase() ?? '';
-        if (_mediaTags.contains(tag) ||
-            _headingTags.contains(tag) ||
-            tag == 'source' ||
-            _isBlockCode(child)) {
-          _processElement(child, chunks);
-        } else if (_hasMediaDescendant(child)) {
-          _emitMediaChildren(child, chunks);
-        }
+  /// 在标题副本上拆出媒体，链接和其他行内格式留在标题中。
+  static void _extractHeadingMedia(dom.Element element, List<HtmlChunk> media) {
+    for (final child in element.children.toList()) {
+      final tag = child.localName;
+      if (_mediaTags.contains(tag) || _isBlockCode(child)) {
+        _processElement(child, media);
+        child.remove();
+      } else {
+        _extractHeadingMedia(child, media);
       }
     }
   }
@@ -242,7 +218,7 @@ abstract final class HtmlChunkParser {
   }) async {
     if (rawHtml.trim().isEmpty) return const [];
 
-    if (rawHtml.length > _isolateThresholdBytes) {
+    if (rawHtml.length > _isolateThresholdCodeUnits) {
       return await Isolate.run(() => parseSync(rawHtml, sourceUrl: sourceUrl));
     }
     return parseSync(rawHtml, sourceUrl: sourceUrl);
@@ -323,12 +299,7 @@ abstract final class HtmlChunkParser {
             _containerTags.contains(tag) ||
             tag == 'p' ||
             _headingTags.contains(tag) ||
-            tag == 'table' ||
-            tag == 'ul' ||
-            tag == 'ol' ||
-            tag == 'hr' ||
             tag == 'figure' ||
-            tag == 'blockquote' ||
             _authorListTags.contains(tag) ||
             _isBlockCode(child);
         if (_mediaTags.contains(tag) ||
@@ -340,7 +311,9 @@ abstract final class HtmlChunkParser {
           buffer.write(child.outerHtml);
         }
       } else if (child is dom.Text) {
-        buffer.write(child.text);
+        buffer.write(
+          const HtmlEscape(HtmlEscapeMode.element).convert(child.data),
+        );
       }
     }
     flush();
@@ -376,34 +349,23 @@ abstract final class HtmlChunkParser {
       return;
     }
 
-    // 标题 — BUGFIX: 有媒体子节点时保留标题文本+单独发媒体块，空标题跳过
     if (_headingTags.contains(tag)) {
-      final level = int.tryParse(tag.substring(1)) ?? 1;
+      final media = <HtmlChunk>[];
+      var heading = element;
       if (_hasMediaDescendant(element)) {
-        final htmlContent = _headingHtmlOnly(element);
-        if (htmlContent.isNotEmpty) {
-          chunks.add(
-            HtmlChunk(
-              type: HtmlChunkType.heading,
-              content: htmlContent,
-              headingLevel: level,
-            ),
-          );
-        }
-        _emitMediaChildren(element, chunks);
-        return;
+        heading = element.clone(true);
+        _extractHeadingMedia(heading, media);
       }
-      if (element.text.trim().isEmpty) {
-        return; // skip empty spacers like <h3><span><br></span></h3>
+      if (heading.text.trim().isNotEmpty) {
+        chunks.add(
+          HtmlChunk(
+            type: HtmlChunkType.heading,
+            content: heading.innerHtml.trim(),
+            headingLevel: int.tryParse(tag.substring(1)) ?? 1,
+          ),
+        );
       }
-      final htmlContent = element.innerHtml.trim();
-      chunks.add(
-        HtmlChunk(
-          type: HtmlChunkType.heading,
-          content: htmlContent,
-          headingLevel: level,
-        ),
-      );
+      chunks.addAll(media);
       return;
     }
 
@@ -463,7 +425,6 @@ abstract final class HtmlChunkParser {
       return;
     }
 
-    // 引用
     if (tag == 'blockquote') {
       chunks.add(
         HtmlChunk(type: HtmlChunkType.blockquote, content: element.innerHtml),
@@ -479,7 +440,6 @@ abstract final class HtmlChunkParser {
       return;
     }
 
-    // 列表
     if (tag == 'ul' || tag == 'ol') {
       chunks.add(
         HtmlChunk(type: HtmlChunkType.list, content: element.outerHtml),
@@ -487,7 +447,6 @@ abstract final class HtmlChunkParser {
       return;
     }
 
-    // 分割线
     if (tag == 'hr') {
       chunks.add(HtmlChunk(type: HtmlChunkType.horizontalRule, content: ''));
       return;
@@ -499,7 +458,6 @@ abstract final class HtmlChunkParser {
       return;
     }
 
-    // 段落标签
     if (tag == 'p') {
       if (!_hasMediaDescendant(element)) {
         final content = element.innerHtml.trim();
@@ -550,66 +508,60 @@ abstract final class HtmlChunkParser {
   static String _extractSrc(dom.Element element) {
     // 仅提取原始 URL，不做代理（代理由 normalizedImageUrl 统一处理）
     final raw =
-        (element.attributes['src']) ??
-        (element.attributes['data-src']) ??
-        (element.attributes['data-original']) ??
-        '';
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) return '';
-    final normalized = trimmed.startsWith('//') ? 'https:$trimmed' : trimmed;
-    return ArticleImageService.normalizeImageUrl(normalized) ?? '';
+        element.attributes['src'] ??
+        element.attributes['data-src'] ??
+        element.attributes['data-original'];
+    return ArticleImageService.normalizeImageUrl(raw) ?? '';
+  }
+
+  static final _absoluteDimension = RegExp(
+    r'^(\d+(?:\.\d+)?|\.\d+)\s*(px|in|cm|mm|q|pt|pc)?$',
+    caseSensitive: false,
+  );
+  static final _styleDimension = RegExp(
+    r'(?:^|;)\s*(max-)?(width|height)\s*:([^;!]+)(?:!\s*important\s*)?(?=;|$)',
+    caseSensitive: false,
+  );
+
+  /// HTML 的无单位数值按像素处理。相对单位留给布局阶段决定。
+  static double? pixelDimension(String? raw) {
+    if (raw == null) return null;
+    final match = _absoluteDimension.firstMatch(raw.trim());
+    if (match == null) return null;
+    final scale = switch (match[2]?.toLowerCase()) {
+      'in' => 96.0,
+      'cm' => 96 / 2.54,
+      'mm' => 96 / 25.4,
+      'q' => 96 / 101.6,
+      'pt' => 96 / 72,
+      'pc' => 16.0,
+      _ => 1.0,
+    };
+    final pixels = double.parse(match[1]!) * scale;
+    return pixels.isFinite && pixels > 0 ? pixels : null;
+  }
+
+  static double? stylePixelDimension(
+    String? style,
+    String dimension, {
+    bool includeMax = false,
+  }) {
+    if (style == null || style.isEmpty) return null;
+    for (final match in _styleDimension.allMatches(style)) {
+      if (!includeMax && match[1] != null) continue;
+      if (match[2]!.toLowerCase() != dimension) continue;
+      final pixels = pixelDimension(match[3]);
+      if (pixels != null) return pixels;
+    }
+    return null;
   }
 
   static (double?, double?) _extractDimensions(dom.Element element) {
-    double? parseDim(String? raw) {
-      if (raw == null || raw.isEmpty) return null;
-      final cleaned = raw.replaceAll(RegExp(r'[^\d.]'), '');
-      final v = double.tryParse(cleaned);
-      if (v != null && v > 0) return v;
-      return null;
-    }
-
-    // 先看 width/height 属性
-    var w = parseDim(element.attributes['width']);
-    var h = parseDim(element.attributes['height']);
-
-    // 再看 style 中的 width/height — BUGFIX: 百分比宽度不按 px 解析
-    if (w == null || h == null) {
-      final style = element.attributes['style'] ?? '';
-      if (w == null) {
-        final m = RegExp(
-          r'width\s*:\s*(\d+(?:\.\d+)?)\s*(px|em|rem|%|vw)?',
-          caseSensitive: false,
-        ).firstMatch(style);
-        final val = m?.group(1);
-        final unit = m?.group(2);
-        if (val != null) {
-          if (unit == '%' || unit == 'vw') {
-            // 百分比宽度 → 无法确定固定像素值，保持 null 由渲染层 fallback
-            w = null;
-          } else {
-            w = parseDim(val);
-          }
-        }
-      }
-      if (h == null) {
-        final m = RegExp(
-          r'height\s*:\s*(\d+(?:\.\d+)?)\s*(px|em|rem|%|vh)?',
-          caseSensitive: false,
-        ).firstMatch(style);
-        final val = m?.group(1);
-        final unit = m?.group(2);
-        if (val != null) {
-          if (unit == '%' || unit == 'vh') {
-            h = null;
-          } else {
-            h = parseDim(val);
-          }
-        }
-      }
-    }
-
-    return (w, h);
+    final attrs = element.attributes;
+    double? dimension(String name) =>
+        pixelDimension(attrs[name]) ??
+        stylePixelDimension(attrs['style'], name);
+    return (dimension('width'), dimension('height'));
   }
 
   /// 合并相邻的纯文本 paragraph，减少 widget 数量
@@ -631,7 +583,6 @@ abstract final class HtmlChunkParser {
           // 合并后过长，强制断开，保护单帧渲染性能
           merged.add(chunk);
         } else {
-          // 合并文本，使用 <br><br> 保留段落间距
           merged.last = HtmlChunk(
             type: HtmlChunkType.paragraph,
             content: '${merged.last.content}<br><br>${chunk.content}',

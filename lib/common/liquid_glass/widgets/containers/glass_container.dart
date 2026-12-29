@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+
 import '../../src/renderer/liquid_glass_renderer.dart';
 import '../../types/glass_quality.dart';
 import '../shared/adaptive_glass.dart';
@@ -145,9 +146,8 @@ class GlassContainer extends StatelessWidget {
   /// ignored — the parent layer's settings are used instead. To apply
   /// per-widget settings, set `useOwnLayer: true`.
   ///
-  /// For the best of both worlds, set `settings` on [GlassPage] or
-  /// [AdaptiveLiquidGlassLayer] — all grouped children inherit them
-  /// without the performance cost of separate layers.
+  /// Set `settings` on [AdaptiveLiquidGlassLayer] to share them among grouped
+  /// children without creating separate layers.
   ///
   /// If null, inherits settings from the nearest parent layer or theme.
   final LiquidGlassSettings? settings;
@@ -214,17 +214,13 @@ class GlassContainer extends StatelessWidget {
       context,
       widgetQuality: quality,
     );
-    // 1. Start with the child content
     var content = child ?? const SizedBox.shrink();
-    // 2. Apply padding inside the container (before glass effect)
     if (padding != null) {
       content = Padding(padding: padding!, child: content);
     }
-    // 3. Apply alignment if provided
     if (alignment != null) {
       content = Align(alignment: alignment!, child: content);
     }
-    // 4. Apply glass effect with adaptive fallback
     // Premium quality uses Impeller on iOS/macOS, falls back to lightweight shader on web
     // Standard quality always uses lightweight shader
     // Debug-only: warn when per-widget settings differ from the parent layer's
@@ -241,7 +237,7 @@ class GlassContainer extends StatelessWidget {
             'layer\'s settings are used instead.\n'
             '  → To apply these settings, add `useOwnLayer: true` (creates a '
             'separate rendering layer).\n'
-            '  → For better performance, set `settings` on GlassPage or '
+            '  → For better performance, set `settings` on '
             'AdaptiveLiquidGlassLayer so all grouped children inherit them.',
           );
         }
@@ -268,11 +264,9 @@ class GlassContainer extends StatelessWidget {
         child: content,
       ),
     );
-    // 5. Apply width/height constraints
     if (width != null || height != null) {
       glassWidget = SizedBox(width: width, height: height, child: glassWidget);
     }
-    // 6. Apply margin outside the glass effect
     if (margin != null) {
       glassWidget = Padding(padding: margin!, child: glassWidget);
     }

@@ -11,10 +11,6 @@ abstract final class InboxEmailCompatibility {
   }
 
   static void apply(dom.DocumentFragment fragment) {
-    _stripEmailPresentation(fragment);
-  }
-
-  static void _stripEmailPresentation(dom.DocumentFragment fragment) {
     const removableAttributes = {
       'align',
       'bgcolor',

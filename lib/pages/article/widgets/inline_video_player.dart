@@ -197,6 +197,7 @@ class _InlineVideoPlayerState extends State<InlineVideoPlayer>
         articleId: widget.articleId ?? '',
         videoUrl: widget.videoUrl,
       );
+      if (!mounted) return;
       var usingCachedFile = cachedFile != null;
       late VideoPlayerController controller;
       if (cachedFile != null) {
@@ -206,12 +207,14 @@ class _InlineVideoPlayerState extends State<InlineVideoPlayer>
           await controller.initialize();
         } catch (_) {
           // A stale/corrupt local file must not prevent one network attempt.
+          if (!mounted || !identical(_controller, controller)) return;
+          _controller = null;
           await controller.dispose();
+          if (!mounted) return;
           await ArticleVideoCacheService.removeCachedFile(
             articleId: widget.articleId ?? '',
             videoUrl: widget.videoUrl,
           );
-          _controller = null;
           usingCachedFile = false;
         }
       }
@@ -247,16 +250,15 @@ class _InlineVideoPlayerState extends State<InlineVideoPlayer>
       // 其余播放错误走通用文案。
       final errorText = _controller?.value.errorDescription ?? e.toString();
       final probeResult =
-          ArticleVideoCacheService.isLikelyExpiringUrl(widget.videoUrl)
-          ? await ArticleVideoCacheService.probeAvailability(widget.videoUrl)
-          : ArticleVideoProbeResult.notApplicable;
+          await ArticleVideoCacheService.diagnosePlaybackFailure(
+            widget.videoUrl,
+            errorText,
+          );
       if (!mounted) return;
       setState(() {
         _isInitializing = false;
         _hasError = true;
-        _errorKind =
-            _isAuthOrSignatureExpiry(errorText) ||
-                probeResult == ArticleVideoProbeResult.expired
+        _errorKind = probeResult == ArticleVideoProbeResult.expired
             ? _InlineVideoErrorKind.authExpiry
             : probeResult == ArticleVideoProbeResult.networkError
             ? _InlineVideoErrorKind.network
@@ -266,18 +268,6 @@ class _InlineVideoPlayerState extends State<InlineVideoPlayer>
       _controller?.dispose();
       _controller = null;
     }
-  }
-
-  /// 识别明确的鉴权 / 签名失效（HTTP 401/403 或平台层 unauthorized 描述）。
-  static bool _isAuthOrSignatureExpiry(String text) {
-    final lowered = text.toLowerCase();
-    return lowered.contains('401') ||
-        lowered.contains('403') ||
-        lowered.contains('unauthorized') ||
-        lowered.contains('forbidden') ||
-        lowered.contains('access denied') ||
-        lowered.contains('signature') ||
-        lowered.contains('expired');
   }
 
   Future<void> _togglePlayPause() async {
@@ -463,7 +453,7 @@ class _InlineVideoPlayerState extends State<InlineVideoPlayer>
                     ),
                   ),
 
-                  // 中央播放/暂停按钮（仅在控制层隐藏且暂停时显示）
+                  // 中央播放按钮（仅在控制层隐藏且暂停时显示）
                   if (!_showControls && !(_controller!.value.isPlaying))
                     Center(
                       child: GestureDetector(
@@ -475,10 +465,8 @@ class _InlineVideoPlayerState extends State<InlineVideoPlayer>
                             color: cs.primary.withValues(alpha: 0.85),
                             shape: BoxShape.circle,
                           ),
-                          child: Icon(
-                            _controller!.value.isPlaying
-                                ? Icons.pause_rounded
-                                : Icons.play_arrow_rounded,
+                          child: const Icon(
+                            Icons.play_arrow_rounded,
                             size: 32,
                             color: Colors.white,
                           ),
@@ -569,14 +557,7 @@ class _InlineVideoPlayerState extends State<InlineVideoPlayer>
                       const SizedBox(width: 8),
                     ],
                     OutlinedButton(
-                      onPressed: () {
-                        setState(() {
-                          _hasError = false;
-                          _isInitializing = false;
-                          _errorKind = _InlineVideoErrorKind.none;
-                        });
-                        _initAndPlay();
-                      },
+                      onPressed: _initAndPlay,
                       child: Text(isAuthExpiry ? '再次检测' : '重试'),
                     ),
                   ],

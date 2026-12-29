@@ -76,6 +76,27 @@ class LlmRequestTrace {
     return '$micros-${_counter++}';
   }
 
+  Map<String, dynamic> _requestFields(String outcome, int completedAt) => {
+    'schemaVersion': LlmUsageLedger.schemaVersion,
+    'id': id,
+    'task': task.name,
+    if (articleId != null) 'articleId': articleId,
+    if (batchId != null) 'batchId': batchId,
+    if (chunkIndex != null) 'chunkIndex': chunkIndex,
+    if (chunkCount != null) 'chunkCount': chunkCount,
+    'attempt': attempt,
+    'startedAt': startedAt,
+    'completedAt': completedAt,
+    'durationMs': completedAt - startedAt,
+    'outcome': outcome,
+    'requestModel': config.model,
+    'thinking': config.thinking,
+    'reasoningEffort': config.reasoningEffort,
+    'temperature': config.temperature,
+    'maxTokens': config.maxTokens,
+    'promptHash': promptHash,
+  };
+
   Future<void> recordResponse(dynamic rawResponse, {int? httpStatus}) async {
     final completedAt = DateTime.now().millisecondsSinceEpoch;
     final data = rawResponse is Map ? rawResponse : const <String, dynamic>{};
@@ -96,26 +117,9 @@ class LlmRequestTrace {
     int token(String key) => (usage[key] as num?)?.toInt() ?? 0;
 
     _record = <String, dynamic>{
-      'schemaVersion': LlmUsageLedger.schemaVersion,
-      'id': id,
-      'task': task.name,
-      if (articleId != null) 'articleId': articleId,
-      if (batchId != null) 'batchId': batchId,
-      if (chunkIndex != null) 'chunkIndex': chunkIndex,
-      if (chunkCount != null) 'chunkCount': chunkCount,
-      'attempt': attempt,
-      'startedAt': startedAt,
-      'completedAt': completedAt,
-      'durationMs': completedAt - startedAt,
-      'outcome': 'response_received',
+      ..._requestFields('response_received', completedAt),
       'httpStatus': ?httpStatus,
-      'requestModel': config.model,
       'model': data['model']?.toString() ?? config.model,
-      'thinking': config.thinking,
-      'reasoningEffort': config.reasoningEffort,
-      'temperature': config.temperature,
-      'maxTokens': config.maxTokens,
-      'promptHash': promptHash,
       if (data['id'] != null) 'providerRequestId': data['id'].toString(),
       'providerCreatedAt': ?providerCreatedAt,
       if (data['system_fingerprint'] != null)
@@ -146,24 +150,7 @@ class LlmRequestTrace {
     final completedAt = DateTime.now().millisecondsSinceEpoch;
     final record = <String, dynamic>{
       ...?_record,
-      'schemaVersion': LlmUsageLedger.schemaVersion,
-      'id': id,
-      'task': task.name,
-      if (articleId != null) 'articleId': articleId,
-      if (batchId != null) 'batchId': batchId,
-      if (chunkIndex != null) 'chunkIndex': chunkIndex,
-      if (chunkCount != null) 'chunkCount': chunkCount,
-      'attempt': attempt,
-      'startedAt': startedAt,
-      'completedAt': completedAt,
-      'durationMs': completedAt - startedAt,
-      'outcome': outcome,
-      'requestModel': config.model,
-      'thinking': config.thinking,
-      'reasoningEffort': config.reasoningEffort,
-      'temperature': config.temperature,
-      'maxTokens': config.maxTokens,
-      'promptHash': promptHash,
+      ..._requestFields(outcome, completedAt),
       if (error != null) 'error': _compactError(error),
       if (error is DioException && error.response?.statusCode != null)
         'httpStatus': error.response!.statusCode,

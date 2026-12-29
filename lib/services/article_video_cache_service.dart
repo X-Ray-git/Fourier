@@ -104,28 +104,21 @@ abstract final class ArticleVideoCacheService {
     final uri = _parse(rawUrl);
     if (uri == null) return false;
     if (_isStreamingManifest(uri)) return false;
-    final host = uri.host.toLowerCase();
-    if (host == 'www.youtube-nocookie.com' ||
-        host == 'www.youtube.com' ||
-        host == 'youtube.com' ||
-        host == 'youtu.be' ||
-        host == 'player.bilibili.com' ||
-        host.endsWith('.bilibili.com')) {
-      return false;
-    }
-    return true;
+    return !_isEmbedHost(uri.host);
   }
+
+  static bool _isEmbedHost(String host) =>
+      host == 'www.youtube-nocookie.com' ||
+      host == 'www.youtube.com' ||
+      host == 'youtube.com' ||
+      host == 'youtu.be' ||
+      host.endsWith('.bilibili.com');
 
   static ArticleVideoSourceKind sourceKind(String rawUrl) {
     final uri = _parse(rawUrl);
     if (uri == null) return ArticleVideoSourceKind.direct;
     final host = uri.host.toLowerCase();
-    if (host == 'www.youtube-nocookie.com' ||
-        host == 'www.youtube.com' ||
-        host == 'youtube.com' ||
-        host == 'youtu.be' ||
-        host == 'player.bilibili.com' ||
-        host.endsWith('.bilibili.com')) {
+    if (_isEmbedHost(host)) {
       return ArticleVideoSourceKind.embedded;
     }
     if (host.contains('weibocdn') ||
@@ -154,6 +147,28 @@ abstract final class ArticleVideoCacheService {
           '成功播放的视频会尝试保存到本地，之后可在地址失效后继续播放。';
     }
     return '媒体服务拒绝了当前地址，可能是临时签名或访问权限已失效。';
+  }
+
+  /// Native players often put the signed URL itself in an error message.
+  /// Only classify the diagnostic, never the URL or its signature parameters.
+  static Future<ArticleVideoProbeResult> diagnosePlaybackFailure(
+    String rawUrl,
+    String error,
+  ) async {
+    final message = error.toLowerCase().replaceAll(
+      RegExp(r'(?:https?:)?//\S+|[?&]\S+'),
+      ' ',
+    );
+    final status = RegExp(
+      r'\b(?:http(?:/\d+(?:\.\d+)?)?(?: error)?|(?:http )?(?:status|response)(?:\s*code)?)\s*[:=]?\s*([1-5]\d{2})\b',
+    ).firstMatch(message);
+    if (status != null) return probeResultForStatus(int.parse(status[1]!));
+    if (RegExp(
+      r'\b(?:unauthorized|forbidden|access denied|expired|(?:invalid|bad) signature|signature (?:invalid|mismatch))\b|^\s*(?:401|403)\s*$',
+    ).hasMatch(message)) {
+      return ArticleVideoProbeResult.expired;
+    }
+    return probeAvailability(rawUrl);
   }
 
   /// Performs a header-only-ish range request so the app can see an HTTP
@@ -198,12 +213,6 @@ abstract final class ArticleVideoCacheService {
         totalBytes,
         statusCode >= 200 && statusCode < 300,
       );
-    } on TimeoutException {
-      return const _MediaProbe(ArticleVideoProbeResult.networkError);
-    } on SocketException {
-      return const _MediaProbe(ArticleVideoProbeResult.networkError);
-    } on HttpException {
-      return const _MediaProbe(ArticleVideoProbeResult.networkError);
     } catch (_) {
       return const _MediaProbe(ArticleVideoProbeResult.networkError);
     } finally {
@@ -220,6 +229,28 @@ abstract final class ArticleVideoCacheService {
     return ArticleVideoProbeResult.reachable;
   }
 
+  static Future<({File file, int bytes})?> _matchingFile(
+    String key,
+    String videoUrl,
+  ) async {
+    final info = await _cacheManager.getFileFromCache(
+      key,
+      ignoreMemCache: true,
+    );
+    if (info == null) return null;
+    // A pre-upgrade key may have collapsed an encoded '&' into a separator.
+    // Verify the stored URL too, while still accepting a rotated signature.
+    if (info.originalUrl != videoUrl &&
+        stableMediaIdentity(info.originalUrl) !=
+            stableMediaIdentity(videoUrl)) {
+      return null;
+    }
+    final file = info.file;
+    if (!await file.exists()) return null;
+    final bytes = await file.length();
+    return bytes > 0 ? (file: file, bytes: bytes) : null;
+  }
+
   /// Returns a locally cached file even when the cache manager considers its
   /// metadata stale. This is intentional: the remote URL may expire before
   /// the local media file should be discarded.
@@ -231,19 +262,12 @@ abstract final class ArticleVideoCacheService {
       return null;
     }
     try {
-      final info = await _cacheManager.getFileFromCache(
-        cacheKey(articleId, videoUrl),
-        ignoreMemCache: true,
-      );
-      final file = info?.file;
-      if (file == null || !await file.exists() || await file.length() == 0) {
-        return null;
-      }
-      await _recordCacheEntry(
-        cacheKey(articleId, videoUrl),
-        await file.length(),
-      );
-      return file;
+      final key = cacheKey(articleId, videoUrl);
+      final generation = _generation;
+      final cached = await _matchingFile(key, videoUrl);
+      if (cached == null || generation != _generation) return null;
+      await _recordCacheEntry(key, cached.bytes);
+      return generation == _generation ? cached.file : null;
     } catch (_) {
       return null;
     }
@@ -295,18 +319,12 @@ abstract final class ArticleVideoCacheService {
     required int generation,
   }) async {
     try {
-      final cached = await _cacheManager.getFileFromCache(
-        key,
-        ignoreMemCache: true,
-      );
-      if (cached != null &&
-          await cached.file.exists() &&
-          await cached.file.length() > 0) {
-        return;
-      }
+      final cached = await _matchingFile(key, videoUrl);
+      if (cached != null || generation != _generation) return;
 
       final probe = await _probeMedia(videoUrl);
-      if (!probe.canDownload ||
+      if (generation != _generation ||
+          !probe.canDownload ||
           probe.totalBytes == null ||
           probe.totalBytes! <= 0 ||
           probe.totalBytes! > maxCachedFileBytes) {
@@ -352,14 +370,10 @@ abstract final class ArticleVideoCacheService {
 
   @visibleForTesting
   static String cacheKey(String articleId, String videoUrl) {
-    final identity = _stableMediaIdentity(videoUrl);
+    final identity = stableMediaIdentity(videoUrl);
     final digest = sha256.convert(utf8.encode(identity)).toString();
     return '$_cacheKeyPrefix:${articleId.length}:$articleId:$digest';
   }
-
-  @visibleForTesting
-  static String stableMediaIdentity(String videoUrl) =>
-      _stableMediaIdentity(videoUrl);
 
   static Uri? _parse(String rawUrl) {
     final normalized = rawUrl.trim().startsWith('//')
@@ -464,26 +478,28 @@ abstract final class ArticleVideoCacheService {
     }
   }
 
-  static String _stableMediaIdentity(String rawUrl) {
+  @visibleForTesting
+  static String stableMediaIdentity(String rawUrl) {
     final uri = _parse(rawUrl);
     if (uri == null) return rawUrl.trim();
 
-    final stableQuery =
-        uri.queryParameters.entries
-            .where(
-              (entry) => !_volatileQueryKeys.contains(entry.key.toLowerCase()),
-            )
-            .map((entry) => MapEntry(entry.key.toLowerCase(), entry.value))
+    final parameters = uri.queryParametersAll;
+    final keys =
+        parameters.keys
+            .where((key) => !_volatileQueryKeys.contains(key.toLowerCase()))
             .toList()
-          ..sort((a, b) {
-            final keyOrder = a.key.compareTo(b.key);
-            return keyOrder == 0 ? a.value.compareTo(b.value) : keyOrder;
-          });
-    final query = stableQuery
-        .map((entry) => '${entry.key}=${entry.value}')
-        .join('&');
+          ..sort();
+    // Encode each component separately. A literal '&' or '=' inside a value
+    // must never stand in for another parameter. Keep repeated values in order.
+    final query = [
+      for (final key in keys)
+        for (final value in parameters[key]!)
+          '${Uri.encodeQueryComponent(key)}=${Uri.encodeQueryComponent(value)}',
+    ].join('&');
     return [
-      uri.host.toLowerCase(),
+      // Keep existing HTTPS keys for default ports while distinguishing origins.
+      if (uri.scheme == 'http') 'http',
+      uri.replace(userInfo: '').authority,
       uri.path,
       if (query.isNotEmpty) query,
     ].join('?');

@@ -31,6 +31,17 @@ void main() {
   });
 
   group('SettingsBackupService.parseJson', () {
+    test('rejects a managed key that would overflow the Hive byte count', () {
+      final feedId = '源' * 80;
+      final key = 'feed_auto_translate_$feedId';
+      expect(
+        () => SettingsBackupService.parseJson(
+          '{"type":"fourier_settings","version":1,"settings":{"$key":true}}',
+        ),
+        throwsFormatException,
+      );
+    });
+
     test('accepts a Fourier backup', () {
       final payload = SettingsBackupService.parseJson('''
 {

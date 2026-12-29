@@ -7,9 +7,8 @@ import '../utils/storage.dart';
 import 'article_relation_prompt_service.dart';
 import 'article_relation_service.dart';
 import 'article_relation_worker.dart';
-import 'feed_readability_settings_service.dart';
+import 'feed_automation.dart';
 import 'feed_silent_settings_service.dart';
-import 'feed_translation_settings_service.dart';
 import 'llm_config.dart';
 import 'summary_service.dart';
 import 'translation_service.dart';
@@ -62,10 +61,9 @@ abstract final class SettingsBackupService {
     'llm_filter_',
     'llm_relation_',
   ];
-  static const _feedPreferencePrefixes = [
-    'feed_auto_translate_',
-    'feed_silent_',
-    'feed_auto_readability_',
+  static final _feedPreferencePrefixes = [
+    FeedSilentSettingsService.silentKeyPrefix,
+    for (final feature in FeedAutomation.values) feature.keyPrefix,
   ];
 
   static const _fixedKeys = {
@@ -133,12 +131,6 @@ abstract final class SettingsBackupService {
     return settings;
   }
 
-  static Future<SettingsBackupSummary> importFromClipboard() async {
-    final payload = await readFromClipboard();
-    await applyPayload(payload);
-    return payload.summary;
-  }
-
   static Future<SettingsBackupPayload> readFromClipboard() async {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     final text = data?.text?.trim();
@@ -177,8 +169,11 @@ abstract final class SettingsBackupService {
     final settings = <String, dynamic>{};
     for (final entry in rawSettings.entries) {
       final key = entry.key;
-      if (key is! String || !_isImportableKey(key)) continue;
-      if (_isLegacyCredentialKey(key)) continue;
+      if (key is! String || !_isManagedKey(key)) continue;
+      // Hive encodes a string key's UTF-8 length in a single byte.
+      if (utf8.encode(key).length > 255) {
+        throw const FormatException('配置项名称超过 255 字节');
+      }
       settings[key] = _normalizeValue(key, entry.value);
     }
 
@@ -234,24 +229,26 @@ abstract final class SettingsBackupService {
     final keysToDelete = <String>[];
     for (final key in GStorage.setting.keys) {
       if (key is String &&
+          !settings.containsKey(key) &&
           (_isManagedKey(key) || _isLegacyCredentialKey(key))) {
         keysToDelete.add(key);
       }
     }
 
-    for (final key in keysToDelete) {
-      await GStorage.setting.delete(key);
-    }
     await GStorage.setting.putAll(settings);
+    await GStorage.setting.deleteAll(keysToDelete);
 
-    if (_changesPrefix(keysToDelete, settings, 'feed_silent_')) {
+    if (_changesPrefix(
+      keysToDelete,
+      settings,
+      FeedSilentSettingsService.silentKeyPrefix,
+    )) {
       FeedSilentSettingsService.version.value++;
     }
-    if (_changesPrefix(keysToDelete, settings, 'feed_auto_readability_')) {
-      FeedReadabilitySettingsService.version.value++;
-    }
-    if (_changesPrefix(keysToDelete, settings, 'feed_auto_translate_')) {
-      FeedTranslationSettingsService.version.value++;
+    for (final feature in FeedAutomation.values) {
+      if (_changesPrefix(keysToDelete, settings, feature.keyPrefix)) {
+        feature.version.value++;
+      }
     }
   }
 
@@ -266,9 +263,6 @@ abstract final class SettingsBackupService {
         _startsWithAny(key, _llmPrefixes) ||
         _startsWithAny(key, _feedPreferencePrefixes);
   }
-
-  static bool _isImportableKey(String key) =>
-      _isManagedKey(key) || _isLegacyCredentialKey(key);
 
   static bool _isLegacyCredentialKey(String key) =>
       key == StorageKeys.clientId || key == StorageKeys.sessionId;
@@ -291,6 +285,9 @@ abstract final class SettingsBackupService {
   }
 
   static dynamic _normalizeValue(String key, Object? value) {
+    if (key == StorageKeys.sessionToken && value is String) {
+      return value.trim();
+    }
     if (key == StorageKeys.appearanceMode) {
       if (value == 'system' || value == 'light' || value == 'dark') {
         return value;

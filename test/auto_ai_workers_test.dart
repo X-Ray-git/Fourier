@@ -6,7 +6,7 @@ import 'package:fourier/services/account_session_guard.dart';
 import 'package:fourier/services/auto_filter_worker.dart';
 import 'package:fourier/services/auto_summary_worker.dart';
 import 'package:fourier/services/auto_translation_worker.dart';
-import 'package:fourier/services/feed_translation_settings_service.dart';
+import 'package:fourier/services/feed_automation.dart';
 import 'package:fourier/services/llm_failure_policy.dart';
 import 'package:fourier/services/llm_usage_ledger.dart';
 import 'package:fourier/services/local_article_db_service.dart';
@@ -28,6 +28,16 @@ ArticleModel _article(int index) {
   );
 }
 
+Future<void> Function(ArticleModel) _holdTasks(
+  List<Completer<void>> blocked, [
+  List<String>? started,
+]) => (article) {
+  started?.add(article.entryId);
+  final completer = Completer<void>();
+  blocked.add(completer);
+  return completer.future;
+};
+
 void main() {
   setUp(() async {
     await HiveTestHelper.setUp();
@@ -37,7 +47,7 @@ void main() {
     await GStorage.setting.put('llm_translate_concurrency', 2);
     await GStorage.setting.put('llm_summary_concurrency', 2);
     await GStorage.setting.put('llm_filter_concurrency', 2);
-    await FeedTranslationSettingsService.setAutoTranslate('feed-1', true);
+    await FeedAutomation.translation.setEnabled('feed-1', true);
   });
 
   tearDown(() async {
@@ -57,6 +67,7 @@ void main() {
         code: LlmFailureCode.contentRisk,
         userMessage: LlmFailurePolicy.contentRiskMessage,
       );
+      await GStorage.setting.put('deepseek_api_key', 'test-key');
       for (final task in const [
         LlmTaskType.translation,
         LlmTaskType.summary,
@@ -82,12 +93,7 @@ void main() {
     test('最大并发不超过配置值 N', () async {
       final started = <String>[];
       final blocked = <Completer<void>>[];
-      AutoTranslationWorker.debugRunOverride = (article) {
-        started.add(article.entryId);
-        final completer = Completer<void>();
-        blocked.add(completer);
-        return completer.future;
-      };
+      AutoTranslationWorker.debugRunOverride = _holdTasks(blocked, started);
 
       AutoTranslationWorker.enqueueIfEnabledMany(List.generate(5, _article));
 
@@ -119,12 +125,7 @@ void main() {
     test('任一任务完成后立即补位，不等待最慢任务', () async {
       final completers = <Completer<void>>[];
       final started = <String>[];
-      AutoTranslationWorker.debugRunOverride = (article) {
-        started.add(article.entryId);
-        final completer = Completer<void>();
-        completers.add(completer);
-        return completer.future;
-      };
+      AutoTranslationWorker.debugRunOverride = _holdTasks(completers, started);
 
       AutoTranslationWorker.enqueueIfEnabledMany(List.generate(3, _article));
 
@@ -143,11 +144,7 @@ void main() {
 
     test('运行中修改并发数在后续补位时生效，不中断运行任务', () async {
       final completers = <Completer<void>>[];
-      AutoTranslationWorker.debugRunOverride = (_) {
-        final completer = Completer<void>();
-        completers.add(completer);
-        return completer.future;
-      };
+      AutoTranslationWorker.debugRunOverride = _holdTasks(completers);
 
       AutoTranslationWorker.enqueueIfEnabledMany(List.generate(4, _article));
       expect(AutoTranslationWorker.runningCount, 2);
@@ -177,19 +174,41 @@ void main() {
       expect(AutoTranslationWorker.queueSize, 0);
     });
 
+    test('等待期间清空密钥会恢复旧错误状态，不会卡在等待中', () async {
+      await GStorage.setting.put('llm_translate_concurrency', 1);
+      await GStorage.setting.put('deepseek_api_key', 'test-key');
+      await GStorage.translations.put(
+        'entry-1',
+        const TranslationRecord(
+          status: TranslationStatus.error,
+          errorMessage: '上次失败',
+          updatedAt: 1,
+        ).toJson(),
+      );
+      final blocked = <Completer<void>>[];
+      AutoTranslationWorker.debugRunOverride = _holdTasks(blocked);
+      AutoTranslationWorker.enqueueIfEnabledMany(List.generate(2, _article));
+      expect(TranslationService.isPending('entry-1'), isTrue);
+      await GStorage.setting.delete('deepseek_api_key');
+      AutoTranslationWorker.debugRunOverride = null;
+      blocked.single.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(AutoTranslationWorker.runningCount, 0);
+      expect(TranslationService.statusOf('entry-1'), TranslationStatus.error);
+      expect(TranslationService.recordOf('entry-1')?.errorMessage, '上次失败');
+    });
+
     test('取消清空队列与运行中集合', () async {
       final completers = <Completer<void>>[];
-      AutoTranslationWorker.debugRunOverride = (_) {
-        final completer = Completer<void>();
-        completers.add(completer);
-        return completer.future;
-      };
+      AutoTranslationWorker.debugRunOverride = _holdTasks(completers);
 
       AutoTranslationWorker.enqueueIfEnabledMany(List.generate(4, _article));
       expect(AutoTranslationWorker.runningCount, 2);
       expect(AutoTranslationWorker.queueSize, 2);
 
       AutoTranslationWorker.cancelProcessing();
+      expect(TranslationService.isPending('entry-0'), isFalse);
+      expect(TranslationService.isPending('entry-2'), isFalse);
       expect(AutoTranslationWorker.runningCount, 0);
       expect(AutoTranslationWorker.queueSize, 0);
 
@@ -201,11 +220,7 @@ void main() {
     test('旧账号任务完成不会移除新账号同 entryId 的运行标记', () async {
       await GStorage.setting.put('llm_translate_concurrency', 1);
       final completers = <Completer<void>>[];
-      AutoTranslationWorker.debugRunOverride = (_) {
-        final completer = Completer<void>();
-        completers.add(completer);
-        return completer.future;
-      };
+      AutoTranslationWorker.debugRunOverride = _holdTasks(completers);
 
       AutoTranslationWorker.enqueueIfEnabled(_article(20));
       expect(AutoTranslationWorker.runningCount, 1);
@@ -231,12 +246,7 @@ void main() {
     test('最大并发不超过配置值，完成后立即补位', () async {
       final started = <String>[];
       final blocked = <Completer<void>>[];
-      AutoSummaryWorker.debugRunOverride = (article) {
-        started.add(article.entryId);
-        final completer = Completer<void>();
-        blocked.add(completer);
-        return completer.future;
-      };
+      AutoSummaryWorker.debugRunOverride = _holdTasks(blocked, started);
 
       AutoSummaryWorker.enqueueIfNeededMany(List.generate(4, _article));
       expect(AutoSummaryWorker.runningCount, 2);
@@ -261,11 +271,7 @@ void main() {
     test('取消前任务完成不会干扰新代次同 entryId 任务', () async {
       await GStorage.setting.put('llm_summary_concurrency', 1);
       final completers = <Completer<void>>[];
-      AutoSummaryWorker.debugRunOverride = (_) {
-        final completer = Completer<void>();
-        completers.add(completer);
-        return completer.future;
-      };
+      AutoSummaryWorker.debugRunOverride = _holdTasks(completers);
 
       AutoSummaryWorker.enqueueIfNeeded(_article(21));
       AutoSummaryWorker.cancelProcessing();
@@ -286,12 +292,7 @@ void main() {
     test('最大并发不超过配置值，已读文章出队时跳过', () async {
       final started = <String>[];
       final blocked = <Completer<void>>[];
-      AutoFilterWorker.debugRunOverride = (article) {
-        started.add(article.entryId);
-        final completer = Completer<void>();
-        blocked.add(completer);
-        return completer.future;
-      };
+      AutoFilterWorker.debugRunOverride = _holdTasks(blocked, started);
 
       for (var i = 0; i < 4; i++) {
         LocalArticleDbService.upsertOne(_article(i));
@@ -319,12 +320,7 @@ void main() {
     test('取消清空队列，账号 revision 变更后新队列不再启动旧任务', () async {
       final started = <String>[];
       final blocked = <Completer<void>>[];
-      AutoFilterWorker.debugRunOverride = (article) {
-        started.add(article.entryId);
-        final completer = Completer<void>();
-        blocked.add(completer);
-        return completer.future;
-      };
+      AutoFilterWorker.debugRunOverride = _holdTasks(blocked, started);
 
       LocalArticleDbService.upsertOne(_article(0));
       AutoFilterWorker.enqueue(_article(0));
@@ -351,11 +347,7 @@ void main() {
     test('旧过滤任务完成不会移除新代次同 entryId 的运行标记', () async {
       await GStorage.setting.put('llm_filter_concurrency', 1);
       final completers = <Completer<void>>[];
-      AutoFilterWorker.debugRunOverride = (_) {
-        final completer = Completer<void>();
-        completers.add(completer);
-        return completer.future;
-      };
+      AutoFilterWorker.debugRunOverride = _holdTasks(completers);
 
       LocalArticleDbService.upsertOne(_article(22));
       AutoFilterWorker.enqueue(_article(22));

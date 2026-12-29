@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+
 import '../liquid_glass_setup.dart';
 import '../src/renderer/liquid_glass_renderer.dart';
 import '../types/glass_quality.dart';
@@ -286,7 +287,6 @@ class GlassThemeHelpers {
   static double resolveAdaptiveRadius(BuildContext context) {
     final mq = MediaQuery.of(context);
     final bottom = mq.viewPadding.bottom;
-    final top = mq.viewPadding.top;
     final theme = GlassThemeData.of(context);
     final themeRadius = theme.borderRadiusFor(context);
     // 0. If user specified a global radius in the theme, respect it.
@@ -300,9 +300,7 @@ class GlassThemeHelpers {
       // 2. iPhone Pro Max / Plus with Dynamic Island (e.g. 15 Pro Max: height 932)
       // Height is the most reliable indicator; top padding can fluctuate.
       if (height >= 900) return 54.0;
-      // 3. iPhone Pro / Base with Dynamic Island (e.g. 15 Pro: height 852)
-      if (height >= 800 || top >= 54) return 46.0;
-      // 4. iPhone with Notch (typically top padding between 44 and 50)
+      // 3. Other iPhones with a bottom safe area.
       return 46.0;
     } else {
       // 4. Android devices with gesture navigation (bottom > 0)

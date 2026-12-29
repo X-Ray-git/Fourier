@@ -11,6 +11,7 @@ import '../../common/widgets/mobile_blur_app_bar.dart';
 import '../../common/widgets/macos_window_drag_area.dart';
 import '../../models/article.dart';
 import '../../router/app_pages.dart';
+import '../../services/account_session_guard.dart';
 import '../../services/auto_filter_worker.dart';
 import '../../services/auto_summary_worker.dart';
 import '../../services/auto_translation_worker.dart';
@@ -67,14 +68,19 @@ class _TaskCenterPageState extends State<TaskCenterPage> {
 
   Future<void> _syncPendingReads() async {
     if (_syncingReads) return;
+    final revision = AccountSessionGuard.revision;
     setState(() => _syncingReads = true);
     try {
       await ReadSyncService.syncPendingReads();
-      if (!mounted) return;
-      AppFeedback.success('已读同步完成', '待同步队列已处理');
-      setState(() {});
+      if (!mounted || !AccountSessionGuard.isCurrent(revision)) return;
+      final remaining = ReadSyncService.pendingReadItems.length;
+      if (remaining == 0) {
+        AppFeedback.success('已读同步完成', '待同步队列已清空');
+      } else {
+        AppFeedback.warning('已读同步未完成', '还有 $remaining 篇文章待同步，请稍后重试');
+      }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !AccountSessionGuard.isCurrent(revision)) return;
       AppFeedback.error('已读同步失败', e.toString());
     } finally {
       if (mounted) setState(() => _syncingReads = false);
@@ -194,56 +200,7 @@ class _TaskCenterPageState extends State<TaskCenterPage> {
             title: 'AI 任务',
             subtitle: '后台翻译、摘要和过滤的当前状态',
           ),
-          Obx(() {
-            final filterQueued = AutoFilterWorker.queuedCount.value;
-            final filterProcessing = AutoFilterWorker.processingCount.value;
-            return _TaskStatusCard(
-              icon: Icons.auto_awesome,
-              title: 'AI 过滤',
-              subtitle: rejected > 0 ? '$rejected 篇待人工审核' : '暂无待审核文章',
-              queued: filterQueued,
-              processing: filterProcessing,
-              failed: 0,
-              actionLabel: rejected > 0 ? '去审核' : '暂无待审核',
-              onAction: rejected > 0 ? _openFilterReview : null,
-            );
-          }),
-          const SizedBox(height: 8),
-          _TaskStatusCard(
-            icon: Icons.translate,
-            title: '自动翻译',
-            subtitle: '按订阅源开关自动处理',
-            queued: AutoTranslationWorker.queueSize,
-            processing: AutoTranslationWorker.processingCount.value,
-            failed: TranslationService.countByStatus(TranslationStatus.error),
-            failureHint: '失败文章不会显示半截译文。点“查看失败”可按文章排查并单篇重试。',
-            actionLabel:
-                TranslationService.countByStatus(TranslationStatus.error) > 0
-                ? '查看失败'
-                : null,
-            onAction:
-                TranslationService.countByStatus(TranslationStatus.error) > 0
-                ? () => _openFailures(_AiTaskType.translation)
-                : null,
-          ),
-          const SizedBox(height: 8),
-          _TaskStatusCard(
-            icon: Icons.summarize,
-            title: '自动摘要',
-            subtitle: '所有有正文的文章都会自动摘要',
-            queued: AutoSummaryWorker.queueSize,
-            processing: AutoSummaryWorker.processingCount.value,
-            failed: SummaryService.countByStatus(SummaryStatus.error),
-            failureHint: '失败文章不会影响阅读。点“查看失败”可按文章排查并单篇重试。',
-            actionLabel: SummaryService.countByStatus(SummaryStatus.error) > 0
-                ? '查看失败'
-                : null,
-            onAction: SummaryService.countByStatus(SummaryStatus.error) > 0
-                ? () => _openFailures(_AiTaskType.summary)
-                : null,
-          ),
-          const SizedBox(height: 8),
-          _buildRelationTaskCard(),
+          ..._taskCards(rejected),
         ],
       ),
     );
@@ -305,73 +262,66 @@ class _TaskCenterPageState extends State<TaskCenterPage> {
                   subtitle: '后台翻译、摘要和过滤的当前状态',
                 ),
                 const SizedBox(height: 8),
-                Obx(() {
-                  final filterQueued = AutoFilterWorker.queuedCount.value;
-                  final filterProcessing =
-                      AutoFilterWorker.processingCount.value;
-                  return _TaskStatusCard(
-                    icon: Icons.auto_awesome,
-                    title: 'AI 过滤',
-                    subtitle: rejected > 0 ? '$rejected 篇待人工审核' : '暂无待审核文章',
-                    queued: filterQueued,
-                    processing: filterProcessing,
-                    failed: 0,
-                    actionLabel: rejected > 0 ? '去审核' : '暂无待审核',
-                    onAction: rejected > 0 ? _openFilterReview : null,
-                  );
-                }),
-                const SizedBox(height: 8),
-                _TaskStatusCard(
-                  icon: Icons.translate,
-                  title: '自动翻译',
-                  subtitle: '按订阅源开关自动处理',
-                  queued: AutoTranslationWorker.queueSize,
-                  processing: AutoTranslationWorker.processingCount.value,
-                  failed: TranslationService.countByStatus(
-                    TranslationStatus.error,
-                  ),
-                  failureHint: '失败文章不会显示半截译文。点“查看失败”可按文章排查并单篇重试。',
-                  actionLabel:
-                      TranslationService.countByStatus(
-                            TranslationStatus.error,
-                          ) >
-                          0
-                      ? '查看失败'
-                      : null,
-                  onAction:
-                      TranslationService.countByStatus(
-                            TranslationStatus.error,
-                          ) >
-                          0
-                      ? () => _openFailures(_AiTaskType.translation)
-                      : null,
-                ),
-                const SizedBox(height: 8),
-                _TaskStatusCard(
-                  icon: Icons.summarize,
-                  title: '自动摘要',
-                  subtitle: '所有有正文的文章都会自动摘要',
-                  queued: AutoSummaryWorker.queueSize,
-                  processing: AutoSummaryWorker.processingCount.value,
-                  failed: SummaryService.countByStatus(SummaryStatus.error),
-                  failureHint: '失败文章不会影响阅读。点“查看失败”可按文章排查并单篇重试。',
-                  actionLabel:
-                      SummaryService.countByStatus(SummaryStatus.error) > 0
-                      ? '查看失败'
-                      : null,
-                  onAction:
-                      SummaryService.countByStatus(SummaryStatus.error) > 0
-                      ? () => _openFailures(_AiTaskType.summary)
-                      : null,
-                ),
-                const SizedBox(height: 8),
-                _buildRelationTaskCard(),
+                ..._taskCards(rejected),
               ],
             ),
           ),
         ),
       ],
     );
+  }
+
+  List<Widget> _taskCards(int rejected) {
+    final translationErrors = TranslationService.countByStatus(
+      TranslationStatus.error,
+    );
+    final summaryErrors = SummaryService.countByStatus(SummaryStatus.error);
+    return [
+      Obx(() {
+        final filterQueued = AutoFilterWorker.queuedCount.value;
+        final filterProcessing = AutoFilterWorker.processingCount.value;
+        return _TaskStatusCard(
+          icon: Icons.auto_awesome,
+          title: 'AI 过滤',
+          subtitle: rejected > 0 ? '$rejected 篇待人工审核' : '暂无待审核文章',
+          queued: filterQueued,
+          processing: filterProcessing,
+          failed: 0,
+          actionLabel: rejected > 0 ? '去审核' : '暂无待审核',
+          onAction: rejected > 0 ? _openFilterReview : null,
+        );
+      }),
+      const SizedBox(height: 8),
+      _TaskStatusCard(
+        icon: Icons.translate,
+        title: '自动翻译',
+        subtitle: '按订阅源开关自动处理',
+        queued: AutoTranslationWorker.queueSize,
+        processing: AutoTranslationWorker.processingCount.value,
+        failed: translationErrors,
+        failureHint: '失败文章不会显示半截译文。点“查看失败”可按文章排查并单篇重试。',
+        actionLabel: translationErrors > 0 ? '查看失败' : null,
+        onAction: translationErrors > 0
+            ? () => _openFailures(_AiTaskType.translation)
+            : null,
+      ),
+      const SizedBox(height: 8),
+      _TaskStatusCard(
+        icon: Icons.summarize,
+        title: '自动摘要',
+        subtitle: '所有有正文的文章都会自动摘要',
+        queued: AutoSummaryWorker.queueSize,
+        processing: AutoSummaryWorker.processingCount.value,
+        failed: summaryErrors,
+        failureHint: '失败文章不会影响阅读。点“查看失败”可按文章排查并单篇重试。',
+        actionLabel: summaryErrors > 0 ? '查看失败' : null,
+        onAction: summaryErrors > 0
+            ? () => _openFailures(_AiTaskType.summary)
+            : null,
+      ),
+      const SizedBox(height: 8),
+      _buildRelationTaskCard(),
+    ];
   }
 
   Widget _buildRelationTaskCard() {
@@ -502,32 +452,12 @@ class _AiFailureListPageState extends State<_AiFailureListPage> {
                 ? _MacEmptyTaskState(colorScheme: cs)
                 : MacGlassScrollArea(
                     controller: _macScrollController,
-                    child: ListView.separated(
+                    child: _failureList(
+                      failures,
                       controller: _macScrollController,
                       padding: EdgeInsets.only(
                         bottom: MediaQuery.paddingOf(context).bottom + 24,
                       ),
-                      itemBuilder: (context, index) {
-                        final item = failures[index];
-                        final article = item.article;
-                        final retrying =
-                            article != null &&
-                            _retrying.contains(article.entryId);
-                        return _FailureArticleCard(
-                          item: item,
-                          type: widget.type,
-                          retrying: retrying,
-                          onRetry: retrying || article == null
-                              ? null
-                              : () => _retry(article),
-                          onOpen: article == null
-                              ? null
-                              : () => _openArticle(article),
-                        );
-                      },
-                      separatorBuilder: (context, index) =>
-                          const SizedBox(height: 8),
-                      itemCount: failures.length,
                     ),
                   ),
           ),
@@ -576,7 +506,8 @@ class _AiFailureListPageState extends State<_AiFailureListPage> {
                 ),
               ),
             )
-          : ListView.separated(
+          : _failureList(
+              failures,
               padding: EdgeInsets.fromLTRB(
                 12,
                 MediaQuery.paddingOf(context).top +
@@ -585,26 +516,32 @@ class _AiFailureListPageState extends State<_AiFailureListPage> {
                 12,
                 MediaQuery.paddingOf(context).bottom + 24,
               ),
-              itemBuilder: (context, index) {
-                final item = failures[index];
-                final article = item.article;
-                final retrying =
-                    article != null && _retrying.contains(article.entryId);
-                return _FailureArticleCard(
-                  item: item,
-                  type: widget.type,
-                  retrying: retrying,
-                  onRetry: retrying || article == null
-                      ? null
-                      : () => _retry(article),
-                  onOpen: article == null ? null : () => _openArticle(article),
-                );
-              },
-              separatorBuilder: (context, index) => const SizedBox(height: 8),
-              itemCount: failures.length,
             ),
     );
   }
+
+  Widget _failureList(
+    List<_AiFailureItem> failures, {
+    ScrollController? controller,
+    required EdgeInsets padding,
+  }) => ListView.separated(
+    controller: controller,
+    padding: padding,
+    itemBuilder: (context, index) {
+      final item = failures[index];
+      final article = item.article;
+      final retrying = article != null && _retrying.contains(article.entryId);
+      return _FailureArticleCard(
+        item: item,
+        type: widget.type,
+        retrying: retrying,
+        onRetry: retrying || article == null ? null : () => _retry(article),
+        onOpen: article == null ? null : () => _openArticle(article),
+      );
+    },
+    separatorBuilder: (context, index) => const SizedBox(height: 8),
+    itemCount: failures.length,
+  );
 
   List<_AiFailureItem> _failureItems() {
     final articleById = {
@@ -640,10 +577,13 @@ class _AiFailureListPageState extends State<_AiFailureListPage> {
   }
 
   Future<void> _retry(ArticleModel article) async {
+    final revision = AccountSessionGuard.revision;
+    bool canReport() => mounted && AccountSessionGuard.isCurrent(revision);
     setState(() => _retrying.add(article.entryId));
     try {
       if (_isTranslation) {
         final record = await TranslationService.translateArticle(article);
+        if (!canReport()) return;
         if (record.status == TranslationStatus.done) {
           AppFeedback.success('翻译完成', article.title);
         } else {
@@ -651,6 +591,7 @@ class _AiFailureListPageState extends State<_AiFailureListPage> {
         }
       } else {
         final record = await SummaryService.summarizeArticle(article);
+        if (!canReport()) return;
         if (record.status == SummaryStatus.done) {
           AppFeedback.success('摘要完成', article.title);
         } else {
@@ -658,6 +599,7 @@ class _AiFailureListPageState extends State<_AiFailureListPage> {
         }
       }
     } catch (e) {
+      if (!canReport()) return;
       AppFeedback.error(_isTranslation ? '翻译失败' : '摘要失败', e.toString());
     } finally {
       if (mounted) {
@@ -745,9 +687,11 @@ class _FailureArticleCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final article = item.article;
-    final canOpen = article != null;
-    final retryBlockedReason = _retryBlockedReason(article);
-    final canRetry = onRetry != null && retryBlockedReason == null;
+    final retryLabel = article == null
+        ? '无法重试'
+        : retrying
+        ? '重试中'
+        : '重试';
     final error = item.record.errorMessage?.trim();
 
     return _TaskPanel(
@@ -808,28 +752,22 @@ class _FailureArticleCard extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (Platform.isMacOS)
-                      AppGlassButton(
-                        label: '打开',
-                        onPressed: canOpen ? onOpen : null,
-                      )
+                      AppGlassButton(label: '打开', onPressed: onOpen)
                     else
-                      TextButton(
-                        onPressed: canOpen ? onOpen : null,
-                        child: const Text('打开'),
-                      ),
+                      TextButton(onPressed: onOpen, child: const Text('打开')),
                     const SizedBox(width: 6),
                     if (Platform.isMacOS)
                       AppGlassButton(
-                        label: retrying ? '重试中' : retryBlockedReason ?? '重试',
+                        label: retryLabel,
                         icon: type == _AiTaskType.translation
                             ? Icons.translate
                             : Icons.summarize,
-                        onPressed: canRetry ? onRetry : null,
+                        onPressed: onRetry,
                         role: AppGlassButtonRole.primary,
                       )
                     else
                       FilledButton.icon(
-                        onPressed: canRetry ? onRetry : null,
+                        onPressed: onRetry,
                         icon: retrying
                             ? const SizedBox(
                                 width: 16,
@@ -844,9 +782,7 @@ class _FailureArticleCard extends StatelessWidget {
                                     : Icons.summarize,
                                 size: 16,
                               ),
-                        label: Text(
-                          retrying ? '重试中' : retryBlockedReason ?? '重试',
-                        ),
+                        label: Text(retryLabel),
                       ),
                   ],
                 ),
@@ -856,11 +792,6 @@ class _FailureArticleCard extends StatelessWidget {
         ),
       ),
     );
-  }
-
-  String? _retryBlockedReason(ArticleModel? article) {
-    if (article == null) return '无法重试';
-    return null;
   }
 }
 

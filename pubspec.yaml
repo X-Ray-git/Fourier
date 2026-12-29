@@ -85,6 +85,8 @@ dev_dependencies:
     sdk: flutter
   flutter_lints: ^6.0.0
   path_provider_platform_interface: ^2.1.2
+  video_player_platform_interface: ^6.7.0
+  webview_flutter_platform_interface: ^2.15.1
 
 flutter:
   uses-material-design: true
@@ -95,6 +97,5 @@ flutter:
     - assets/embed_video_player/
   shaders:
     - shaders/liquid_glass/lightweight_glass.frag
-    - shaders/liquid_glass/interactive_indicator.frag
     - shaders/liquid_glass/liquid_glass_geometry_blended.frag
     - shaders/liquid_glass/liquid_glass_final_render.frag

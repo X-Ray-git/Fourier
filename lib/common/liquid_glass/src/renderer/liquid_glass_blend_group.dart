@@ -1,6 +1,8 @@
 import 'dart:ui';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_shaders/flutter_shaders.dart';
+
 import 'liquid_glass_renderer.dart';
 import 'internal/render_liquid_glass_geometry.dart';
 import 'internal/transform_tracking_repaint_boundary_mixin.dart';
@@ -183,9 +185,8 @@ class RenderLiquidGlassBlendGroup extends RenderLiquidGlassGeometry
     required super.geometryShader,
     required super.settings,
     required GlassGroupLink link,
-    required double blend,
-  }) : _link = link,
-       _blend = blend {
+    required this._blend,
+  }) : _link = link {
     link.addListener(_onLinkUpdate);
     link.onShapeTransformChanged = _onShapeTransformChanged;
   }
@@ -203,7 +204,7 @@ class RenderLiquidGlassBlendGroup extends RenderLiquidGlassGeometry
     markNeedsPaint();
   }
 
-  double _blend = 0;
+  double _blend;
   double get blend => _blend;
   set blend(double value) {
     if (_blend == value) return;
@@ -347,12 +348,6 @@ class RenderLiquidGlassBlendGroup extends RenderLiquidGlassGeometry
       throw StateError(
         'Cannot compute shape info for $renderObject because '
         '$this LiquidGlassGeometry has no size yet.',
-      );
-    }
-    if (!renderObject.hasSize) {
-      throw StateError(
-        'Cannot compute shape info for LiquidGlass $renderObject because it '
-        'has no size yet.',
       );
     }
     // We remember the shapes transform to this blend group.

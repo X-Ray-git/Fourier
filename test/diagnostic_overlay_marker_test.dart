@@ -1,14 +1,12 @@
-import 'dart:convert';
-import 'dart:io';
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:fourier/common/widgets/diagnostic_overlay_marker.dart';
 import 'package:fourier/services/ui_diagnostic_service.dart';
 
 import 'support/hive_test_helper.dart';
+import 'support/ui_diagnostic_test_helper.dart';
 
 void main() {
   setUp(HiveTestHelper.setUp);
@@ -36,23 +34,8 @@ void main() {
           marker('otherOverlay', 'PRIVATE_OTHER_CONTENT'),
         );
         await tester.pumpWidget(const SizedBox.shrink());
-        var flushed = false;
-        UiDiagnosticService.flushForTesting().then((_) => flushed = true);
-        for (var i = 0; i < 200 && !flushed; i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 10)),
-          );
-          await tester.pump();
-        }
-        expect(flushed, true);
-        final text = (await tester.runAsync(() async {
-          final root = await getApplicationSupportDirectory();
-          return File('${root.path}/diagnostics/ui.jsonl').readAsString();
-        }))!;
-        final rows = text
-            .split('\n')
-            .where((s) => s.isNotEmpty)
-            .map((s) => jsonDecode(s) as Map)
+        final (text, events) = await readUiLog(tester, maxPumps: 200);
+        final rows = events
             .where((row) => row['event'] != 'session_start')
             .toList();
         expect(rows.map((r) => r['event']), [

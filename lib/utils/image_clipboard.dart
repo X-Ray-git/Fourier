@@ -56,8 +56,8 @@ class ImageClipboard {
   static Future<bool> copyImageToClipboard(Uint8List imageBytes) async {
     if (!Platform.isMacOS) return false;
     try {
-      await _channel.invokeMethod('copyImage', imageBytes);
-      return true;
+      return await _channel.invokeMethod<bool>('copyImage', imageBytes) ??
+          false;
     } catch (e) {
       debugPrint('Failed to copy image to clipboard: $e');
       return false;

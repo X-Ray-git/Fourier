@@ -12,8 +12,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const ROOT = path.resolve(__dirname, '..');
-const WIKI = path.join(ROOT, 'docs', 'agent_handoff');
+const { WIKI, HOME, wikiPages } = require('./docs-files');
 const OUT = path.join(WIKI, 'assets', 'data', 'search-index.js');
 
 const markdownit = require(path.join(WIKI, 'assets', 'vendor', 'markdown-it.min.js'));
@@ -43,32 +42,18 @@ function stripHtml(s) {
     .trim();
 }
 
-function collectHtml(dir, acc) {
-  if (!fs.existsSync(dir)) return acc;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === 'assets') continue;
-    const p = path.join(dir, entry.name);
-    if (entry.isDirectory()) collectHtml(p, acc);
-    else if (/\.html$/i.test(entry.name)) acc.push(p);
-  }
-  return acc;
-}
-
 function main() {
-  const files = collectHtml(WIKI, []);
-  files.sort();
-  // 根首页最后扫描（保证排序），路径以 index.html 表示
-  const rootIndex = path.join(ROOT, 'index.html');
   const entries = [];
   const digest = crypto.createHash('sha256');
 
-  function processPage(abs, relPath) {
+  for (const abs of wikiPages()) {
+    const relPath = abs === HOME ? 'index.html' : path.relative(WIKI, abs).split(path.sep).join('/');
     const html = fs.readFileSync(abs, 'utf8');
     digest.update(html);
     const content = extractContent(html);
     if (!content) {
       console.warn('skip (no wiki-content):', relPath);
-      return;
+      continue;
     }
     const rendered = md.render(content);
     const titleM = rendered.match(/<h1[^>]*>([\s\S]*?)<\/h1>/);
@@ -78,15 +63,9 @@ function main() {
       headings.push({ id: m[2], text: stripHtml(m[3]) });
     }
     const text = stripHtml(rendered).slice(0, 3000);
-    entries.push({ path: relPath, title, headings, text });
-  }
-
-  for (const abs of files) {
-    const rel = path.relative(WIKI, abs);
-    processPage(abs, rel);
-  }
-  if (fs.existsSync(rootIndex)) {
-    processPage(rootIndex, 'index.html');
+    const entry = { path: relPath, title, headings, text };
+    if (abs === HOME) entry.home = true;
+    entries.push(entry);
   }
 
   const manifest = digest.digest('hex').slice(0, 16);

@@ -12,7 +12,7 @@ import '../../common/widgets/mobile_article_range_button.dart';
 import '../../common/widgets/mobile_blur_app_bar.dart';
 import '../../common/widgets/mobile_edge_fade.dart';
 import '../../models/article.dart';
-import '../../router/app_pages.dart';
+import '../../services/account_session_guard.dart';
 import '../../services/feed_silent_settings_service.dart';
 import '../../utils/move_to_background.dart';
 import '../settings/settings_page.dart';
@@ -22,6 +22,7 @@ import '../timeline/filter_review_page.dart';
 import '../timeline/timeline_controller.dart';
 import '../timeline/timeline_page.dart';
 import '../recent_read/recent_read_page.dart';
+import '../widgets/article_navigation.dart';
 import '../widgets/article_search_delegate.dart';
 import 'main_controller.dart';
 import 'widgets/macos_sidebar.dart';
@@ -41,14 +42,14 @@ class _MainPageState extends State<MainPage> {
   static const _mobileTitles = ['时间线', '垃圾拦截', '订阅源', '设置'];
 
   static const _mobilePages = <Widget>[
-    TimelinePage(showAppBar: false),
+    TimelinePage(),
     FilterReviewPage(embeddedInMainNavigation: true),
     SubscriptionsPage(),
     SettingsPage(showAppBar: false),
   ];
 
   List<Widget> get _macPages => [
-    const TimelinePage(showAppBar: false),
+    const TimelinePage(),
     const FilterReviewPage(),
     const RecentReadPage(),
     const SettingsPage(showAppBar: false),
@@ -147,12 +148,12 @@ class _MainPageState extends State<MainPage> {
           timelineController: _timelineController,
           onSearch: () => _openTimelineSearch(context),
         ),
-        body: Obx(() {
-          final index = controller.currentIndex.value;
-          final pages = _FadeIndexedStack(index: index, children: _mobilePages);
-          if (index != 0 && index != 1) return pages;
-          return MobileEdgeFadeStack(child: pages);
-        }),
+        body: Obx(
+          () => MobileMainPageStack(
+            index: controller.currentIndex.value,
+            children: _mobilePages,
+          ),
+        ),
         bottomNavigationBar: Obx(() {
           final _ = FeedSilentSettingsService.version.value;
           return _MobileFloatingNavigation(
@@ -178,25 +179,22 @@ class _MainPageState extends State<MainPage> {
       return;
     }
 
-    final timelineCtrl = Get.find<TimelineController>();
+    final revision = AccountSessionGuard.revision;
+    final source = _timelineController.searchSourceArticles.toList(
+      growable: false,
+    );
     final selected = await showSearch<ArticleModel?>(
       context: context,
-      delegate: ArticleSearchDelegate(
-        source: timelineCtrl.searchSourceArticles,
-      ),
+      delegate: ArticleSearchDelegate(source: source),
     );
-    if (selected == null) return;
-
-    final source = timelineCtrl.searchSourceArticles;
-    final index = source.indexOf(selected);
-    Get.toNamed(
-      Routes.article,
-      arguments: {
-        'article': selected,
-        'sequence': source,
-        'index': index < 0 ? 0 : index,
-      },
-    );
+    if (selected == null ||
+        !mounted ||
+        !AccountSessionGuard.isCurrent(revision)) {
+      return;
+    }
+    // Search results may predate a refresh. Resolve the ID against the
+    // current library and freeze that order for the reader.
+    openArticleFromList(selected, _timelineController.searchSourceArticles);
   }
 }
 
@@ -274,29 +272,38 @@ class _MobileMainAppBar extends StatelessWidget implements PreferredSizeWidget {
   }
 }
 
-/// 淡入淡出切换三个主页，同时保留各页面状态。
-class _FadeIndexedStack extends StatelessWidget {
+/// Keep the page subtree mounted when entering a section without edge fades.
+class MobileMainPageStack extends StatelessWidget {
   final int index;
   final List<Widget> children;
 
-  const _FadeIndexedStack({required this.index, required this.children});
+  const MobileMainPageStack({
+    super.key,
+    required this.index,
+    required this.children,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return Stack(
-      fit: StackFit.expand,
-      children: List.generate(children.length, (i) {
-        final active = i == index;
-        return IgnorePointer(
-          ignoring: !active,
-          child: AnimatedOpacity(
-            opacity: active ? 1 : 0,
-            duration: const Duration(milliseconds: 250),
-            curve: Curves.easeInOutCubic,
-            child: TickerMode(enabled: active, child: children[i]),
-          ),
-        );
-      }),
+    final fade = index == 0 || index == 1;
+    return MobileEdgeFadeStack(
+      showTop: fade,
+      showBottom: fade,
+      child: Stack(
+        fit: StackFit.expand,
+        children: List.generate(children.length, (i) {
+          final active = i == index;
+          return IgnorePointer(
+            ignoring: !active,
+            child: AnimatedOpacity(
+              opacity: active ? 1 : 0,
+              duration: const Duration(milliseconds: 250),
+              curve: Curves.easeInOutCubic,
+              child: TickerMode(enabled: active, child: children[i]),
+            ),
+          );
+        }),
+      ),
     );
   }
 }
@@ -375,15 +382,9 @@ class _MobileFloatingNavigation extends StatelessWidget {
                         onTap: () => onSelected(index),
                         customBorder: const StadiumBorder(),
                         child: Center(
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 220),
-                            curve: Curves.easeOutCubic,
+                          child: SizedBox(
                             width: 52,
                             height: 36,
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(999),
-                              color: Colors.transparent,
-                            ),
                             child: AnimatedScale(
                               scale: selected ? 1 : 0.96,
                               duration: const Duration(milliseconds: 220),

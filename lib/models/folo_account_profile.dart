@@ -16,7 +16,6 @@ class FoloAccountProfile {
 
   String get initials {
     final value = displayName.trim();
-    if (value.isEmpty) return 'F';
     return String.fromCharCode(value.runes.first).toUpperCase();
   }
 

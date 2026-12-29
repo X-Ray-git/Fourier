@@ -1,7 +1,52 @@
+import 'package:flutter/services.dart';
 import 'package:fourier/services/folo_auth_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('login results before the dialog attaches', () {
+    const channel = MethodChannel('io.github.xraygit.fourier/auth_callback');
+    for (final pending in [null, 'folo://fourier-auth?error=denied']) {
+      test(
+        pending == null ? 'early cancellation' : 'pending Android error',
+        () async {
+          final messenger =
+              TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+          final calls = <String>[];
+          messenger.setMockMethodCallHandler(channel, (call) async {
+            calls.add(call.method);
+            return call.method == 'takePendingAuthCallback' ? pending : null;
+          });
+          addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+          final session = FoloAndroidSocialLoginSession(
+            const Duration(minutes: 1),
+            callbackUri: FoloAuthService.androidAuthCallbackUri,
+            loginUri: Uri.parse('https://example.invalid/login'),
+          );
+          addTearDown(session.cancel);
+          await session.start();
+          if (pending == null) await session.cancel();
+          await Future<void>.delayed(Duration.zero);
+          expect(calls, [
+            'takePendingAuthCallback',
+            'clearPendingAuthCallback',
+          ]);
+          await expectLater(
+            session.result,
+            throwsA(
+              isA<FoloAuthException>().having(
+                (error) => error.message,
+                'message',
+                contains(pending == null ? '已取消' : 'denied'),
+              ),
+            ),
+          );
+        },
+      );
+    }
+  });
+
   group('FoloAuthService.browserLoginUri', () {
     test('uses the official login page and localhost callback', () {
       final callback = Uri.parse('http://127.0.0.1:32123/callback');

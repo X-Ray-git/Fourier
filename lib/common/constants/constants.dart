@@ -27,13 +27,8 @@ abstract final class StorageKeys {
   // Legacy backup/storage keys. Folo authentication only requires the token.
   static const String clientId = 'client_id';
   static const String sessionId = 'session_id';
-  static const String localCache = 'localCache';
-  static const String setting = 'setting';
-  static const String readStatus = 'readStatus';
   static const String readSyncWindowDays = 'read_sync_window_days';
   static const String badgeStrategy = 'badge_strategy';
-  static const String articleInitialChunkBuildCount =
-      'article_initial_chunk_build_count';
   static const String articleContentMaxWidth = 'article_content_max_width';
   static const String macosMaxFlingVelocity = 'macos_max_fling_velocity';
   static const String appearanceMode = 'appearance_mode';

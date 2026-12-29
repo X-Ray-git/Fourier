@@ -1,5 +1,3 @@
-import 'package:flutter/material.dart';
-
 import '../utils/html_entity_utils.dart';
 import '../utils/source_taxonomy.dart';
 
@@ -145,10 +143,9 @@ class FeedModel {
     );
   }
 
-  String get displayCategory => category ?? '未分类';
+  String get displayCategory =>
+      category?.isNotEmpty == true ? category! : '未分类';
   String get viewLabel => SourceTaxonomy.viewLabelFromInt(view);
-  String get viewKey => SourceTaxonomy.viewKeyFromInt(view);
-  Color get viewColor => SourceTaxonomy.viewColorFromInt(view);
   int get viewOrder => SourceTaxonomy.viewOrderFromInt(view);
   bool get isInbox => view == 2;
 }

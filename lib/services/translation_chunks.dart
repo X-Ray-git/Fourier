@@ -63,16 +63,19 @@ final class TranslationChunks {
           _keep(endTag);
         }
       } else if (node is dom.Comment) {
-        _keep('<!--${node.data}-->');
+        _append('<!--${node.data}-->', isComment: true);
       }
     }
   }
 
-  void _append(String value) {
+  void _append(String value, {bool isComment = false}) {
     final size = utf8.encode(value).length;
     if (_bytes + size > maxBytes) _flush();
-    if (size > maxBytes) {
-      _keep(value);
+    // 段间注释与前文一起组块。块首的注释、空白及超限单元留在本地，
+    // 避免每个 WordPress 段落都触发一次请求，或单独发送注释。
+    if (size > maxBytes ||
+        (_pending.isEmpty && (isComment || value.trim().isEmpty))) {
+      _literal.write(value);
       return;
     }
     _pending.write(value);

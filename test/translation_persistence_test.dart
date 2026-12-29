@@ -222,6 +222,41 @@ void main() {
     expect(reloaded?.translatedContent, expected);
   });
 
+  for (final (label, separator) in [
+    ('无注释', ''),
+    ('短注释', '<!-- wp -->'),
+    ('WordPress 注释', '<!-- /wp:paragraph -->\n<!-- wp:paragraph -->'),
+  ]) {
+    test('100 段长文按大小合并为 4 次翻译请求，保留 HTML（$label）', () async {
+      final paragraph = '<p>${'word ' * 76}</p>$separator';
+      final content = '<div>${paragraph * 100}</div>';
+      final record = await TranslationService.translateArticle(
+        _article(content: content),
+      );
+      expect(record.isTranslated, isTrue);
+      expect(_FakeResponseSpec.requestCount, 4);
+      final sent = <String>[];
+      for (final request in _FakeResponseSpec.requestBodies) {
+        final user = jsonDecode(request)['messages'].last['content'] as String;
+        final chunk = user.split('<html>').last.split('</html>').first;
+        expect(utf8.encode(chunk).length, lessThanOrEqualTo(12 * 1024));
+        expect(chunk, contains('<p>'));
+        sent.add(chunk);
+      }
+      expect(TranslationChunks(content).assemble(sent), content);
+    });
+  }
+
+  test('边界和超限注释本地保留，不单独翻译注释与空白', () {
+    final full = 'x' * TranslationChunks.maxBytes;
+    final content =
+        '<div><!-- 开头 -->\n$full<!-- 段间 --> \n'
+        '<!--${'中' * 5000}--> 尾段</div>';
+    final chunks = TranslationChunks(content);
+    expect(chunks.requests, [full, '尾段']);
+    expect(chunks.assemble(chunks.requests), content);
+  });
+
   test('长标签、实体、换行和组合表情在切分与拼接后完整保留', () {
     final content =
         '<div class="source"><p>${'中文 &amp; 👩‍💻  é\n' * 9000}</p>'

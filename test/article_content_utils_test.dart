@@ -897,6 +897,32 @@ void main() {
     expect(ArticleContentUtils.getReadabilityContent(document), isNull);
   });
 
+  test('readability ignores dialogs and notice descendants before scoring', () {
+    const notice = 'Please review our policies before continuing to this site.';
+    final document = html_parser.parse('''
+<dialog><p>$notice</p></dialog>
+<section role="dialog"><div>$notice</div></section>
+<div role="alertdialog">$notice</div>
+<div aria-modal="true"><p>$notice</p></div>
+<section id="cookieConsent"><div>$notice</div></section>
+<div id="cookie-consent-banner">$notice</div>
+<div class="sticky cookie-banner active"><p>$notice</p></div>
+<div class="login-modal"><div>$notice</div><div>$notice</div></div>
+<div id="sign-in-prompt">$notice</div>
+''');
+    expect(ArticleContentUtils.getReadabilityContent(document), isNull);
+  });
+
+  test('ordinary prose about cookies and login survives notice removal', () {
+    final document = html_parser.parse('''
+<div class="cookie-banner-visible">
+  <div id="story" class="login-article">How cookies support login across multiple pages.</div>
+  <div class="cookie-notice">Please accept our use of cookies before continuing to this website.</div>
+</div>
+''');
+    expect(ArticleContentUtils.getReadabilityContent(document)?.id, 'story');
+  });
+
   test('ordinary paragraph scoring takes precedence over direct div prose', () {
     final document = html_parser.parse('''
 <div id="story"><p>This paragraph is long enough for normal extraction.</p></div>

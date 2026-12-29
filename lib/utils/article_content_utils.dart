@@ -415,10 +415,24 @@ abstract final class ArticleContentUtils {
   }) {
     // 1. Remove unwanted elements
     final junk = document.querySelectorAll(
-      'script, style, noscript, nav, header, footer, aside, form, button',
+      'script, style, noscript, nav, header, footer, aside, form, button, dialog',
     );
     for (final el in junk) {
       el.remove();
+    }
+    // 提示层内的段落也会参与评分，先连同子树移除，避免覆盖订阅原文。
+    final overlays = document.body?.querySelectorAll(
+      '[role], [aria-modal], [id], [class]',
+    );
+    for (final el in overlays ?? const <dom.Element>[]) {
+      final role = el.attributes['role']?.trim().toLowerCase();
+      if (role == 'dialog' ||
+          role == 'alertdialog' ||
+          el.attributes['aria-modal']?.toLowerCase() == 'true' ||
+          _overlayName.hasMatch(el.id) ||
+          _overlayName.hasMatch(el.className)) {
+        el.remove();
+      }
     }
     for (final iframe in document.querySelectorAll('iframe')) {
       final src = iframe.attributes['src'];
@@ -480,6 +494,13 @@ abstract final class ArticleContentUtils {
 
   static final _readabilityNoise = RegExp(
     'comment|sidebar|menu',
+    caseSensitive: false,
+  );
+  // 仅匹配完整组件名，保留讨论 Cookie 和登录机制的文章。
+  static final _overlayName = RegExp(
+    r'(?:^|\s)(?:(?:cookies?(?:[-_]?consent)?|privacy|gdpr|consent|log[-_]?in|sign[-_]?in)'
+    r'[-_]?(?:banner|bar|notice|alert|overlay|modal|popup|dialog|prompt|wall|gate|consent)'
+    r'|onetrust-banner-sdk)(?:$|\s)',
     caseSensitive: false,
   );
   static final _navigation = RegExp(

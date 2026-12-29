@@ -86,6 +86,30 @@ void main() {
       expect((state)['lastError'], isA<String>());
     });
 
+    test('Cookie 提示不能覆盖订阅原文或被标为成功抓取', () async {
+      const original = '<p>A short article is here.</p>';
+      final article = _article(9, content: original);
+      LocalArticleDbService.upsertOne(article);
+      AutoReadabilityWorker.debugFetchOverride = (_) async => '''
+<div id="story">A short article is here.</div>
+<div role="dialog" class="cookie-banner">We use cookies to improve this website. Please accept or manage your preferences.</div>
+''';
+      final filtered = Completer<String?>();
+      AutoFilterWorker.debugRunOverride = (input) async {
+        filtered.complete(input.content);
+      };
+      AutoReadabilityWorker.enqueueOne(article);
+
+      expect(
+        await filtered.future.timeout(const Duration(seconds: 3)),
+        original,
+      );
+      expect(GStorage.articleDb.get('entry-9')['content'], original);
+      expect(GStorage.setting.get('readability_fetched_entry-9'), isNull);
+      final state = GStorage.setting.get('readability_fetch_state_entry-9');
+      expect(state['lastError'], 'no readability content parsed');
+    });
+
     test('解析出的正文未比摘要长时不写成功标记', () async {
       AutoReadabilityWorker.debugFetchOverride = (article) async => '<p>短</p>';
       LocalArticleDbService.upsertOne(_article(2, content: '<p>短</p>'));

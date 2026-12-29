@@ -129,9 +129,11 @@ Hive box 在 `lib/utils/storage.dart` 中初始化。
 ## 账号数据生命周期
 
 - `setting` 中的 Prompt、DeepSeek Key、模型参数、外观、布局、滚动参数和 feed 偏好属于普通配置，退出或切换 Folo 账号时保留。
-- 账号切换和退出由 `AccountService.applyAccountChange()` 串行处理。Token 变化时先清理旧账号的媒体缓存、事件账本、文章、已读状态、翻译、摘要、阅读历史和关系数据，清理成功后才写入新凭据。清理失败时不会启用新账号。写入新凭据或资料失败时会尝试恢复原 Token 与资料，已清除的本地内容无法借此恢复。
+- `AccountService.applyAccountChange()` 串行执行账号变更。同一 Token 的设置更新不清理账号数据。Token 变化时，`AccountChangeJournal` 先在现有设置库保存本次会改写的旧值并刷盘。手动保存时包括同时修改的 DeepSeek Key，配置导入时还包括将被替换或删除的白名单设置。恢复记录不进入导出、诊断或日志。
+- 持久化新凭据与资料、核对目标 Token 并刷盘后，才开始清理媒体缓存、事件账本、文章、已读状态、翻译、摘要、阅读历史和关系数据。清理结束后删除恢复记录并切换身份。此前账号读取仍显示旧值，阻止导出和网络请求。导入成功后再通知配置监听者及关系队列，避免提前清空旧队列。
+- 新凭据写入失败时恢复原设置，文章库、历史和待同步任务保持原状。清理本身失败也会恢复旧配置，但已清除的文件或记录无法凭配置恢复。若恢复写入失败，保留日志键和隔离状态，下次切换前重试。`GStorage.init()` 打开设置库后先处理未完成切换，再打开账号数据、启动后台任务。覆盖这些时序的测试在 `test/account_change_test.dart`。
 - `setting` 中的 `readability_fetched_*`、`readability_fetch_state_*` 和 `inbox_detail_fetched_*` 随账号清理。订阅源偏好 `feed_auto_*` 和 `feed_silent_*` 保留。
-- 清理前由 `AccountSessionGuard.beginAccountChange()` 进入隔离期，并停止过滤、正文抓取、翻译、摘要和图片预取队列。Folo Dio interceptor 在隔离期拒绝新请求，也会拒绝旧 revision 的迟到响应；翻译、摘要、过滤、正文抓取和图片下载还各自在落盘前复核 revision/generation。凭据写入后由 `finishAccountChange()` 再推进一次 revision，覆盖清理窗口内启动的任务。
+- `AccountDataService.beginAccountChange()` 进入隔离期后停止过滤、正文抓取、关系、翻译和摘要队列。翻译、摘要、过滤、正文抓取和图片下载在落盘前复核 revision 或 generation。恢复记录存在时不得使用尚未生效的新账号。
 - `ReadSyncService` 的旧待同步已读任务和 `SubscriptionCatalogService` 的旧目录同步也必须捕获 revision；账号变化后不得继续重试、补写时间戳、删除新账号队列项或把旧订阅缓存重新写回。
 - 账号变化时重置 `ImageNetworkCache.instance` 和预取队列。旧下载完成后按代次丢弃结果，不登记失败、不安排重试，也不写入新账号的图片索引。
 - 即使部分存储清理失败，`finally` 仍重置本地文章库、订阅目录、正文与长度缓存、AI 运行状态和撤销历史，并发出全量文章状态通知。
@@ -155,6 +157,7 @@ Hive box 在 `lib/utils/storage.dart` 中初始化。
 - `ArticleVideoCacheService` 使用独立的 `fourier_video_cache_v1` `CacheManager`，不复用正文图片的 `ImageNetworkCache.instance`。普通视频只在用户主动点击播放、网络播放器初始化成功后才后台完整下载；不在时间线加载阶段批量预取或探测，也不缓存 YouTube/Bilibili HTML embed 页面。
 - 缓存键为 `article-video-v1:<articleId.length>:<articleId>:<sha256(stableMediaIdentity)>`。媒体身份由主机、路径和稳定查询参数组成，忽略短期签名。参数名排序，重复值保留原顺序，键和值分别编码，避免把值内的 `&` 或 `=` 误作分隔符。
 - `getCachedFile()` 同时核对缓存原始 URL 的媒体身份、文件是否存在且非空和账号代次。签名轮换可复用内容，身份不符的旧文件不命中。元数据过期仍可读，若本地播放初始化失败则删除该键并尝试网络播放。
+- 视频新键未命中时按 v2.5.7 算法尝试旧键。旧算法会折叠参数名大小写、重复值、转义符等差异，每次回查都须用当前规则对照原始 URL。只有身份一致且文件非空才能复用。预热、索引计量和损坏文件移除都使用实际命中的键，异步完成时复核账号代次。见 `test/article_video_lifecycle_test.dart`。
 - 默认保留期为 30 天未使用，容量上限为 macOS 64 个、Android 24 个，由 CacheManager 按最近使用清理。后台下载是机会性的：失败不影响当前播放，也不产生无限重试；应用退出或进程中断只会留下未完成/不可用对象，下一次播放会重新处理。
 - 账号切换前的 `AccountDataService.clearForAccountChange()` 与图片缓存并行清空视频缓存；视频后台下载用 generation 检查，切换账号期间完成的旧任务会删除结果。普通设置、文章数据库和远端订阅均不因视频缓存策略发生迁移或修改。
 

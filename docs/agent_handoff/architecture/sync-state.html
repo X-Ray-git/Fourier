@@ -142,7 +142,7 @@ Fourier 以 Folo 服务端为数据权威，本地 Hive 提供缓存与已读覆
 
 ## 账号切换隔离
 
-- 账号切换使用两阶段隔离：清理开始时进入 transitioning 并推进一次 `AccountSessionGuard` revision，此时 `Request` 直接拒绝新 Folo 请求；凭据持久化结束后退出 transitioning 并再次推进 revision。旧账号请求即使网络层成功返回、或恰好在清理窗口内启动，也必须作为 cancel 拒绝，不能进入业务合并逻辑。
+- 账号切换前先进入 `AccountSessionGuard` 隔离期并推进 revision。Folo 请求和迟到响应在隔离期内都必须拒绝，完成清理或恢复旧配置后再推进一次 revision。若恢复写入也失败，保留隔离状态，直至下次切换或启动恢复。见[账号数据生命周期](storage-and-cache.html#账号数据生命周期)。
 - 翻译、摘要、过滤、正文抓取和图片下载还各自在落盘前复核 revision/generation；`ReadSyncService` 的旧待同步已读任务和 `SubscriptionCatalogService` 的旧目录同步也必须捕获 revision。账号变化后不得继续重试、补写时间戳、删除新账号队列项或把旧订阅缓存重新写回。
 - 媒体清理失败时不启用新账号。旧下载、目录刷新和异步撤销登记都要核对账号代次，详见[账号数据生命周期](storage-and-cache.html#账号数据生命周期)。
 - 清理后必须重置 `LocalArticleDbService` 内存缓存、订阅目录、正文规范化缓存、长度估算缓存、AI 运行时记录和 Undo/Redo，并发出全量文章状态通知。

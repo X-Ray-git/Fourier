@@ -124,6 +124,8 @@ void main() {
   tearDown(() async {
     ReadSyncService.clear();
     ArticleImageCacheService.setEnabledForTesting(null);
+    // Bulk enqueue schedules Hive writes that can outlive the mocked HTTP call.
+    await GStorage.localCache.flush();
     await HiveTestHelper.tearDown();
   });
   test('cancelled task is not retried after the first request fails', () async {

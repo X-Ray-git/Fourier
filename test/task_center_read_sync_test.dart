@@ -64,6 +64,15 @@ void main() {
   });
   tearDown(HiveTestHelper.tearDown);
 
+  Future<void> tapSync(WidgetTester tester) async {
+    final button = find.text('同步已读');
+    // Top alignment places the label under the mobile app bar after scrolling.
+    await Scrollable.ensureVisible(tester.element(button), alignment: 0.5);
+    await tester.pumpAndSettle();
+    expect(button.hitTestable(), findsOneWidget);
+    await tester.tap(button);
+  }
+
   Future<void> openAndSync(WidgetTester tester) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -73,8 +82,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('同步已读'));
-    await tester.tap(find.text('同步已读'));
+    await tapSync(tester);
     await tester.pump();
   }
 
@@ -91,7 +99,7 @@ void main() {
     await dismissFeedback(tester);
 
     adapter.fail = false;
-    await tester.tap(find.text('同步已读'));
+    await tapSync(tester);
     await tester.pumpAndSettle();
     expect(adapter.attempts, 4);
     expect(find.text('已读同步完成'), findsOneWidget);

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:get/get.dart';
+import 'package:html/parser.dart' as html_parser;
 
 import '../models/article.dart';
 import '../utils/article_content_utils.dart';
@@ -104,6 +105,25 @@ abstract final class SummaryService {
 
   static void resetPrompt() {
     GStorage.setting.delete('summary_prompt');
+  }
+
+  static final _inlineImage = RegExp(
+    r'data:\s*(?:image/|(?:application/octet-stream\s*)?;\s*base64\s*,)',
+    caseSensitive: false,
+  );
+
+  /// 只清理摘要文字副本。按属性处理，避免换行编码、srcset 和 CSS
+  /// 背景图残留大段数据，也避免误删正文或代码示例中的 data URL。
+  static String _htmlForSummary(String html) {
+    if (!_inlineImage.hasMatch(html)) return html;
+    final fragment = html_parser.parseFragment(html);
+    for (final element in fragment.querySelectorAll('*')) {
+      element.attributes.removeWhere(
+        (name, value) =>
+            name != 'alt' && name != 'title' && _inlineImage.hasMatch(value),
+      );
+    }
+    return fragment.outerHtml;
   }
 
   static const String _defaultPrompt = '''
@@ -247,8 +267,9 @@ abstract final class SummaryService {
       article,
       htmlContent,
     );
+    final summaryHtml = _htmlForSummary(htmlContent);
     final articlePayload =
-        '标题：\n${article.title}\n\nHTML：\n<html>$htmlContent</html>\n\n'
+        '标题：\n${article.title}\n\nHTML：\n<html>$summaryHtml</html>\n\n'
         '${visualContext.structureMetadata}';
 
     final systemPrompt = getPrompt(targetLang);

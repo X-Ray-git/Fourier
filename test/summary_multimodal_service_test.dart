@@ -10,6 +10,7 @@ import 'package:fourier/services/llm_failure_policy.dart';
 import 'package:fourier/services/llm_usage_ledger.dart';
 import 'package:fourier/services/summary_service.dart';
 import 'package:fourier/services/article_visual_context_service.dart';
+import 'package:fourier/utils/article_content_utils.dart';
 import 'package:fourier/utils/storage.dart';
 
 import 'support/hive_test_helper.dart';
@@ -44,8 +45,99 @@ void main() {
   tearDown(() async {
     SummaryService.debugPostOverride = null;
     SummaryService.resetForAccountChange();
+    ArticleContentUtils.clearCache();
     await HiveTestHelper.tearDown();
     await VisualImageTestHelper.tearDown();
+  });
+
+  test('六张大内嵌图片不占用摘要文字，保留图注和原文缓存', () async {
+    final image =
+        '<img alt="海报" title="图片标题" '
+        'src="data:image/jpeg;base64,${'abcd' * 350344}">';
+    final article = _imageArticle().copyWith(
+      content:
+          '<p>开头</p><figure>${image * 6}<figcaption>图注</figcaption>'
+          '</figure><p>结尾</p>',
+    );
+    final messages = <String>[];
+    SummaryService.debugPostOverride = (_, {data, options}) async {
+      messages.add((data as Map)['messages'].last['content'] as String);
+      return llmSuccess('{"needs_visual_context":true,"summary":"按图注概括"}');
+    };
+
+    final record = await SummaryService.summarizeArticle(
+      article,
+      automatic: true,
+      deferRelationTail: true,
+    );
+
+    expect(record.summaryText, '按图注概括');
+    final text = messages.single;
+    expect(text.length, lessThan(4096));
+    expect(text, isNot(contains('data:image')));
+    expect('<img'.allMatches(text), hasLength(6));
+    expect(text, contains('alt="海报"'));
+    expect(text, contains('title="图片标题"'));
+    expect(text, contains('<figcaption>图注</figcaption>'));
+    expect(text, contains('<p>开头</p>'));
+    expect(text, contains('<p>结尾</p>'));
+    final original = ArticleContentUtils.normalizeHtmlForEntry(
+      article.entryId,
+      article.content!,
+      sourceUrl: article.url,
+      feedId: article.feedId,
+      category: article.category,
+    );
+    expect('data:image/jpeg;base64,'.allMatches(original), hasLength(6));
+  });
+
+  test('摘要两阶段均清理内嵌资源，网络图片仍仅作为视觉附件加载', () async {
+    final loads = <String>[];
+    ArticleVisualContextService.debugImageFileLoader = (_, url) async {
+      loads.add(url);
+      return VisualImageTestHelper.image;
+    };
+    final requests = <dynamic>[];
+    SummaryService.debugPostOverride = (_, {data, options}) async {
+      requests.add((data as Map)['messages'].last['content']);
+      return llmSuccess('{"needs_visual_context":true,"summary":"图文摘要"}');
+    };
+    const embedded = 'DaTa:ImAgE/png;BaSe64,DEAD\nBEEF';
+    final record = await SummaryService.summarizeArticle(
+      _imageArticle(),
+      overrideContent:
+          '''
+      <p style="background: url('$embedded')">图文内容</p>
+      <picture><source srcset="$embedded 2x"><img src="/photo.png"
+          data-original="$embedded" data-src="$embedded"
+          data-lazy-src="$embedded" data-srcset="$embedded 1x"></picture>
+      <img src="data:image/svg+xml,%3Csvg%3E" alt="矢量图">
+      <img src="data:;base64,QUJD" data-src="data:application/octet-stream;base64,REVG">
+      <code>data:image/png;base64,example</code>
+      ''',
+      deferRelationTail: true,
+    );
+
+    expect(record.summaryText, '图文摘要');
+    expect(loads, ['https://example.com/photo.png']);
+    expect(requests, hasLength(2));
+    final vision = requests.last as List;
+    expect(vision, hasLength(2));
+    expect(
+      vision.last['image_url']['url'],
+      startsWith('data:image/png;base64,'),
+    );
+    for (final text in [requests.first, vision.first['text']]) {
+      expect(text, isNot(contains('DEAD')));
+      expect(text, isNot(contains('BEEF')));
+      expect(text, isNot(contains('%3Csvg%3E')));
+      expect(text, isNot(contains('QUJD')));
+      expect(text, isNot(contains('REVG')));
+      expect(text, contains('图文内容'));
+      expect(text, contains('alt="矢量图"'));
+      expect(text, contains('src="https://example.com/photo.png"'));
+      expect(text, contains('<code>data:image/png;base64,example</code>'));
+    }
   });
 
   test(

@@ -53,11 +53,13 @@ abstract final class ArticleRelationWorker {
   static final failedThisSession = 0.obs;
   static final lastError = RxnString();
 
+  /// 单飞队列最多有一个等待手动重试的批次。冷启动恢复的错误同样阻止调度。
+  static bool get retryRequired => lastError.value != null;
+
   static bool _initialized = false;
   static bool _running = false;
   static bool _scheduled = false;
   static bool _flushPartialRequested = false;
-  static bool _retryRequired = false;
   static int _generation = 0;
 
   @visibleForTesting
@@ -83,7 +85,6 @@ abstract final class ArticleRelationWorker {
   static void _restoreRuntimeStateAndSchedule() {
     final failedBatch = _latestFailedPendingBatch();
     if (failedBatch != null) {
-      _retryRequired = true;
       lastError.value = failedBatch.error ?? '上次关系请求失败';
       return;
     }
@@ -103,7 +104,6 @@ abstract final class ArticleRelationWorker {
       return;
     }
 
-    _retryRequired = false;
     lastError.value = null;
     await ArticleRelationService.activateFromNow();
     await GStorage.setting.put(StorageKeys.articleRelationEnabled, true);
@@ -119,7 +119,6 @@ abstract final class ArticleRelationWorker {
       await ArticleRelationService.discardPending();
       return;
     }
-    _retryRequired = false;
     lastError.value = null;
     await ArticleRelationService.activateFromNow();
   }
@@ -127,7 +126,7 @@ abstract final class ArticleRelationWorker {
   static void schedule({required bool flushPartial}) {
     if (AccountSessionGuard.isTransitioning ||
         !ArticleRelationService.isEnabled ||
-        _retryRequired) {
+        retryRequired) {
       return;
     }
     _flushPartialRequested = _flushPartialRequested || flushPartial;
@@ -147,7 +146,6 @@ abstract final class ArticleRelationWorker {
 
   static void retryPending() {
     if (!ArticleRelationService.isEnabled) return;
-    _retryRequired = false;
     lastError.value = null;
     schedule(flushPartial: true);
   }
@@ -297,7 +295,6 @@ abstract final class ArticleRelationWorker {
     await save('failed', error: message);
     if (!operation.isCurrent) return false;
     failedThisSession.value++;
-    _retryRequired = true;
     _flushPartialRequested = false;
     lastError.value = message;
     return false;
@@ -558,7 +555,6 @@ abstract final class ArticleRelationWorker {
     _running = false;
     _scheduled = false;
     _flushPartialRequested = false;
-    _retryRequired = false;
     processingCount.value = 0;
     currentNewCount.value = 0;
     currentHistoryCount.value = 0;

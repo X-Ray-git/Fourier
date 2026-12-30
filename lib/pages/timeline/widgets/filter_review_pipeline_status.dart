@@ -30,6 +30,7 @@ class FilterReviewPipelineStatus extends StatelessWidget {
       final relationPending = ArticleRelationService.pendingCount;
       final relationRunning = ArticleRelationWorker.processingCount.value > 0;
       final relationEnabled = ArticleRelationService.isEnabled;
+      final retry = relationEnabled && ArticleRelationWorker.retryRequired;
 
       final items = <Widget>[
         _PipelineStatusItem(
@@ -43,12 +44,15 @@ class FilterReviewPipelineStatus extends StatelessWidget {
           label: '关系建立',
           detail: !relationEnabled
               ? '关闭'
+              : retry
+              ? '待重试'
               : relationRunning
               ? '处理中'
               : relationPending > 0
               ? '$relationPending/${ArticleRelationService.batchSize}'
               : '完成',
-          active: relationEnabled && relationRunning,
+          active: relationEnabled && relationRunning && !retry,
+          failed: retry,
           activityKind: AnimationActivityKind.relationSpinner,
           fontSize: fontSize,
         ),
@@ -76,18 +80,22 @@ class _PipelineStatusItem extends StatelessWidget {
     required this.active,
     required this.activityKind,
     required this.fontSize,
+    this.failed = false,
   });
 
   final String label;
   final String detail;
   final bool active;
+  final bool failed;
   final AnimationActivityKind activityKind;
   final double fontSize;
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final color = active
+    final color = failed
+        ? cs.error
+        : active
         ? cs.primary
         : cs.onSurfaceVariant.withValues(alpha: 0.72);
     return Row(

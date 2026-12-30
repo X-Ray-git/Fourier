@@ -334,8 +334,7 @@ class _TaskCenterPageState extends State<TaskCenterPage> {
       final currentNew = ArticleRelationWorker.currentNewCount.value;
       final currentHistory = ArticleRelationWorker.currentHistoryCount.value;
       final completed = ArticleRelationWorker.completedThisSession.value;
-      final failed = ArticleRelationWorker.failedThisSession.value;
-      final error = ArticleRelationWorker.lastError.value;
+      final error = enabled ? ArticleRelationWorker.lastError.value : null;
       final runningLabel = running > 0
           ? '当前批次 $currentNew + $currentHistory'
           : '历史 ${ArticleRelationService.historyCount}/'
@@ -348,14 +347,12 @@ class _TaskCenterPageState extends State<TaskCenterPage> {
             : '已关闭 · 已有 ${ArticleRelationService.groupCount} 组关系保留',
         queued: enabled ? queued : 0,
         processing: enabled ? running : 0,
-        failed: enabled ? failed : 0,
-        failureHint: enabled && error != null
-            ? '最近失败：$error。待处理摘要仍保留，可安全重试。'
+        failed: error != null ? 1 : 0,
+        failureHint: error != null
+            ? '关系建立已暂停，待处理摘要仍保留。请点“重试”继续。\n$error'
             : null,
-        actionLabel: enabled && error != null ? '重试' : null,
-        onAction: enabled && error != null
-            ? ArticleRelationWorker.retryPending
-            : null,
+        actionLabel: error != null ? '重试' : null,
+        onAction: error != null ? ArticleRelationWorker.retryPending : null,
       );
     });
   }
@@ -801,9 +798,10 @@ class _OverviewCard extends StatelessWidget {
 
   const _OverviewCard({required this.articles, required this.rejectedCount});
 
-  @override
-  Widget build(BuildContext context) {
-    final unread = articles.where((a) => !a.isRead).length;
+  Widget _buildStatus(ColorScheme cs) {
+    ArticleRelationService.recordsVersion.value;
+    final enabled = ArticleRelationService.isEnabled;
+    final retry = enabled && ArticleRelationWorker.retryRequired;
     final working =
         ReadSyncService.pendingReadItems.length +
         AutoFilterWorker.queuedCount.value +
@@ -812,10 +810,37 @@ class _OverviewCard extends StatelessWidget {
         AutoTranslationWorker.processingCount.value +
         AutoSummaryWorker.queueSize +
         AutoSummaryWorker.processingCount.value +
-        (ArticleRelationService.isEnabled
-            ? ArticleRelationService.pendingCount +
-                  ArticleRelationWorker.processingCount.value
-            : 0);
+        (enabled ? ArticleRelationWorker.processingCount.value : 0);
+    final (icon, label) = switch ((retry, working)) {
+      (true, _) => (Icons.error_outline, '关系建立待重试'),
+      (_, > 0) => (Icons.sync, '后台处理中'),
+      _ when enabled && ArticleRelationService.pendingCount > 0 => (
+        Icons.schedule,
+        '关系建立排队中',
+      ),
+      _ => (Icons.check_circle_outline, '后台空闲'),
+    };
+    return Row(
+      children: [
+        Icon(icon, color: retry ? cs.error : cs.primary),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 17,
+              fontWeight: FontWeight.w700,
+              color: cs.onSurface,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final unread = articles.where((a) => !a.isRead).length;
     final cs = Theme.of(context).colorScheme;
 
     return _TaskPanel(
@@ -824,23 +849,7 @@ class _OverviewCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Icon(
-                  working > 0 ? Icons.sync : Icons.check_circle_outline,
-                  color: cs.primary,
-                ),
-                const SizedBox(width: 10),
-                Text(
-                  working > 0 ? '后台处理中' : '后台空闲',
-                  style: TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w700,
-                    color: cs.onSurface,
-                  ),
-                ),
-              ],
-            ),
+            Obx(() => _buildStatus(cs)),
             const SizedBox(height: 14),
             Row(
               children: [
